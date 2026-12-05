@@ -56,6 +56,9 @@ set(DATATAMER_TEST_SOURCES
     announcement_tests.cpp
     rt_syscall_tests.cpp
     multi_producer_tests.cpp)
+if(DATA_TAMER_ARROW)
+    list(APPEND DATATAMER_TEST_SOURCES arrow_ipc_sink_tests.cpp)
+endif()
 
 # look for gtest from ROS, but only when building for ROS 2
 if(DATA_TAMER_BUILD_ROS)
@@ -138,6 +141,16 @@ data_tamer_add_gtest(datatamer_test
 target_compile_features(datatamer_test PRIVATE cxx_std_20)
 # Some tests exercise the library-private headers in src/ (shared state, write mutex).
 target_include_directories(datatamer_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(DATA_TAMER_ARROW)
+    # The ArrowIPCSink tests read the files back with nanoarrow's IPC reader. A shared
+    # libdata_tamer hides nanoarrow's symbols: the test then links its own copy.
+    target_include_directories(datatamer_test SYSTEM PRIVATE
+        $<TARGET_PROPERTY:data_tamer_nanoarrow,INTERFACE_INCLUDE_DIRECTORIES>)
+    get_target_property(_dt_type data_tamer TYPE)
+    if(_dt_type STREQUAL "SHARED_LIBRARY")
+        target_sources(datatamer_test PRIVATE $<TARGET_OBJECTS:data_tamer_nanoarrow>)
+    endif()
+endif()
 
 # SerializeMe's byte-swapping path, built as for a big endian host. It is its own
 # executable: SerializeMe's inline functions differ from the ones in datatamer_test.
