@@ -5,6 +5,7 @@
 #include "data_tamer_v2/data_tamer_parser.hpp"
 #include "data_tamer_v2/details/locked_reference.hpp"
 #include "data_tamer_v2/logged_value.hpp"
+#include "data_tamer_v2/sinks/arrow_ipc_sink.hpp"
 #include "data_tamer_v2/sinks/mcap_ring_sink.hpp"
 #include "data_tamer_v2/sinks/mcap_sink.hpp"
 #include "data_tamer_v2/types.hpp"
@@ -61,6 +62,8 @@ TEST(ABI, SinksAreOnlyOnePointerLargerThanTheInterface)
                                                                                     "Pimp"
                                                                                     "l");
 #endif
+  static_assert(sizeof(ArrowIPCSink) == sizeof(DataSink) + sizeof(std::unique_ptr<int>),
+                "ArrowIPCSink grew a member outside its Pimpl");
   // The sink and the per-channel queues live in the Pimpl: one pointer.
   static_assert(sizeof(SinkWorker) == sizeof(std::unique_ptr<int>), "SinkWorker grew a "
                                                                     "member outside its "

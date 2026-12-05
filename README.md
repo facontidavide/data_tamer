@@ -54,6 +54,8 @@ visualize your logs offline or in real-time.
 - The user can enable/disable traced variables at run-time.
 - **Flight recorder**: `MCAPRingSink` keeps the last seconds in RAM and writes an MCAP file
   only when you ask, for instance after a fault.
+- **Apache Arrow** (experimental, `-DDATA_TAMER_ARROW=ON`): `ArrowIPCSink` writes one
+  Arrow IPC file per channel, one column per field, for pandas, polars or DuckDB.
 
 # Examples
 

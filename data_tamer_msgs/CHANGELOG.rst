@@ -2,6 +2,10 @@
 Changelog for package data_tamer_msgs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Unreleased
+----------
+* No changes
+
 2.1.0 (2026-11-13)
 ------------------
 * No changes

@@ -2,6 +2,17 @@
 Changelog for package data_tamer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Unreleased
+----------
+* Experimental ``ArrowIPCSink`` (``data_tamer_v2/sinks/arrow_ipc_sink.hpp``): writes one
+  Apache Arrow IPC file per channel (file format, which pyarrow, polars and DuckDB read,
+  or stream format), with a timestamp column and one column per field. Vectors become
+  ``list``, fixed arrays ``fixed_size_list``, custom types ``struct`` and a disabled
+  field a null. Rows are buffered on the worker thread and written as record batches.
+  Built only with the new CMake option ``DATA_TAMER_ARROW`` (default OFF), which
+  downloads nanoarrow 0.9.0 and compiles it into the library with hidden symbols: a
+  default build, its installed files and its exported symbols are unchanged.
+
 2.1.0 (2026-11-13)
 ------------------
 * ``MCAPSink`` and ``MCAPRingSink`` keep the page cache of the files they write bounded

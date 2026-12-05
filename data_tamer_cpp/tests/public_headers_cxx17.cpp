@@ -21,6 +21,7 @@
 #include "data_tamer_v2/sinks/mcap_sink.hpp"
 #include "data_tamer_v2/sinks/mcap_encoding.hpp"
 #include "data_tamer_v2/sinks/mcap_ring_sink.hpp"
+#include "data_tamer_v2/sinks/arrow_ipc_sink.hpp"
 // sinks/ros2_publisher_sink.hpp is not checked: rclcpp itself requires C++20 on
 // recent ROS 2 distributions, so that header follows rclcpp's standard.
 #include "data_tamer_v2/data_tamer_parser.hpp"
