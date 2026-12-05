@@ -86,7 +86,7 @@
     {
       "name": "asan",
       "configurePreset": "asan",
-      "jobs": 0
+      "jobs": 4
     },
     {
       "name": "tsan",
