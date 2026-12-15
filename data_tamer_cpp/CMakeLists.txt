@@ -15,6 +15,8 @@ option(DATA_TAMER_BUILD_BENCHMARKS "Build benchmarks" ${PROJECT_IS_TOP_LEVEL})
 option(DATA_TAMER_BUILD_ROS "Build the ROS 2 package when ament_cmake is found"
     ${PROJECT_IS_TOP_LEVEL})
 option(DATA_TAMER_INSTALL "Generate the install rules" ${PROJECT_IS_TOP_LEVEL})
+option(DATA_TAMER_ARROW
+    "Build the experimental ArrowIPCSink (downloads and compiles nanoarrow)" OFF)
 option(DATA_TAMER_USE_SYSTEM_MCAP
     "Use an installed MCAP package (find_package(mcap)) instead of downloading MCAP" OFF)
 # OFF by default, so that a release builds with the next compiler (ROS buildfarm, conda,
@@ -105,6 +107,67 @@ if(DATA_TAMER_BUILD_ROS)
     set_target_properties(data_tamer PROPERTIES OUTPUT_NAME ${PROJECT_NAME})
 endif()
 
+# ArrowIPCSink: nanoarrow and its IPC extension (with the flatcc runtime) are compiled
+# into libdata_tamer from the pinned release. Their symbols get a prefix and hidden
+# visibility, so the library exports none of them (see "Versioning and ABI policy" in
+# CLAUDE.md), and a static build does not collide with another nanoarrow.
+if(DATA_TAMER_ARROW)
+    enable_language(C)
+    include(FetchContent)
+    # SOURCE_SUBDIR: only download; the sources are listed below.
+    FetchContent_Declare(data_tamer_nanoarrow
+        GIT_REPOSITORY https://github.com/apache/arrow-nanoarrow.git
+        GIT_TAG 9fad80292360d0f3978264c11ba865ccc94020d8  # apache-arrow-nanoarrow-0.9.0
+        GIT_SHALLOW FALSE
+        SOURCE_SUBDIR do-not-add)
+    FetchContent_MakeAvailable(data_tamer_nanoarrow)
+    set(_na "${data_tamer_nanoarrow_SOURCE_DIR}")
+    set(NANOARROW_VERSION_MAJOR 0)
+    set(NANOARROW_VERSION_MINOR 9)
+    set(NANOARROW_VERSION_PATCH 0)
+    set(NANOARROW_VERSION 0.9.0)
+    # Lines of the generated config header: the C symbol prefix, then hidden visibility
+    # for everything nanoarrow would export. (nanoarrow_ipc.hpp ignores
+    # NANOARROW_CXX_NAMESPACE: arrow_ipc_sink.cpp hides the C++ wrappers instead.)
+    set(NANOARROW_NAMESPACE_DEFINE "#define NANOARROW_NAMESPACE DataTamer2Arrow
+#if defined(__GNUC__) && !defined(_WIN32)
+#define NANOARROW_DLL __attribute__((visibility(\"hidden\")))
+#else
+#define NANOARROW_DLL
+#endif")
+    configure_file(${_na}/src/nanoarrow/nanoarrow_config.h.in
+        ${CMAKE_CURRENT_BINARY_DIR}/nanoarrow/nanoarrow/nanoarrow_config.h)
+    add_library(data_tamer_nanoarrow OBJECT
+        ${_na}/src/nanoarrow/common/array.c
+        ${_na}/src/nanoarrow/common/schema.c
+        ${_na}/src/nanoarrow/common/array_stream.c
+        ${_na}/src/nanoarrow/common/utils.c
+        ${_na}/src/nanoarrow/ipc/codecs.c
+        ${_na}/src/nanoarrow/ipc/decoder.c
+        ${_na}/src/nanoarrow/ipc/encoder.c
+        ${_na}/src/nanoarrow/ipc/reader.c
+        ${_na}/src/nanoarrow/ipc/writer.c
+        ${_na}/thirdparty/flatcc/src/runtime/builder.c
+        ${_na}/thirdparty/flatcc/src/runtime/emitter.c
+        ${_na}/thirdparty/flatcc/src/runtime/verifier.c
+        ${_na}/thirdparty/flatcc/src/runtime/refmap.c)
+    # SYSTEM: the library's warning flags do not apply to nanoarrow, in its sources or
+    # in its inline headers that arrow_ipc_sink.cpp includes.
+    target_include_directories(data_tamer_nanoarrow SYSTEM PUBLIC
+        ${CMAKE_CURRENT_BINARY_DIR}/nanoarrow
+        ${_na}/src
+        ${_na}/thirdparty/flatcc/include)
+    set_target_properties(data_tamer_nanoarrow PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+        C_VISIBILITY_PRESET hidden
+        POSITION_INDEPENDENT_CODE ON)
+    target_sources(data_tamer PRIVATE src/sinks/arrow_ipc_sink.cpp)
+    # Its objects and include directories; BUILD_INTERFACE keeps it out of the export.
+    target_link_libraries(data_tamer PRIVATE $<BUILD_INTERFACE:data_tamer_nanoarrow>)
+    target_compile_definitions(data_tamer PUBLIC DATA_TAMER_HAS_ARROW=1)
+endif()
+
 target_compile_options(data_tamer PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W4>
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic -Wconversion -Wno-sign-conversion>
@@ -183,7 +246,14 @@ endif()
 # Last: ament_package() must follow every other ament call.
 if(DATA_TAMER_INSTALL)
     include(CMakePackageConfigHelpers)
-    install(DIRECTORY include/ DESTINATION include)
+    # sinks/arrow_ipc_sink.hpp only with the sink: without it, the header would compile
+    # and fail to link.
+    if(DATA_TAMER_ARROW)
+        install(DIRECTORY include/ DESTINATION include)
+    else()
+        install(DIRECTORY include/ DESTINATION include
+            PATTERN arrow_ipc_sink.hpp EXCLUDE)
+    endif()
     if(NOT DATA_TAMER_BUILD_ROS AND NOT DATA_TAMER_USE_SYSTEM_MCAP)
         install(DIRECTORY ${DATA_TAMER_MCAP_INCLUDE_DIR}/mcap
             DESTINATION include/data_tamer_v2_mcap)

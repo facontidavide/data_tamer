@@ -27,7 +27,7 @@ examples of a small robot arm, from a first MCAP recording to real-time logging 
   starts logging, and the sinks receive it once.
 - A **sink** receives schemas and snapshots and does something with them: `MCAPSink`
   writes a file, `MCAPRingSink` keeps the last seconds in RAM, `ROS2PublisherSink`
-  publishes ROS 2 messages. Each sink runs in a `SinkWorker`, which owns its thread.
+  publishes ROS 2 messages, `ArrowIPCSink` (experimental) writes Arrow tables. Each sink runs in a `SinkWorker`, which owns its thread.
 - The **pool** is a fixed set of preallocated snapshots per channel, shared by its sinks.
   A snapshot occupies a slot until every sink is done with it.
 - `ChannelsRegistry` creates channels by name and can attach default sinks to all of them.
@@ -311,6 +311,39 @@ or failed (the dump is written as described in
 [Recording to MCAP files](#recording-to-mcap-files), with `fsync()` and the bounded page
 cache). [T06_flight_recorder.cpp](../data_tamer_cpp/examples/T06_flight_recorder.cpp)
 is a complete example.
+
+### Arrow tables (experimental)
+
+`ArrowIPCSink` writes each channel as a table, in an Apache Arrow IPC file of its own,
+for analysis with pandas, polars, DuckDB or anything else that reads Arrow. Build the
+library with `-DDATA_TAMER_ARROW=ON` (it downloads nanoarrow; the build then defines
+`DATA_TAMER_HAS_ARROW`):
+
+```cpp
+#include "data_tamer_v2/sinks/arrow_ipc_sink.hpp"
+
+auto arrow = DataTamer2::ArrowIPCSink::create("logs");  // logs/<channel name>.arrow
+channel->addDataSink(arrow);
+```
+
+```python
+import pyarrow.feather as feather
+table = feather.read_table("logs/controller.arrow")  # or polars.read_ipc(...)
+```
+
+The first column, `timestamp`, holds the snapshot times (`timestamp[ns]`), then each
+registered value has its column, null where it was disabled. A `std::vector` becomes a
+`list`, a `std::array` a `fixed_size_list`, your own types a `struct`, `std::string`
+`utf8`. A channel with a custom serializer that has its own encoding cannot be written
+as Arrow: the sink reports it once in `worker->errors()` and skips the channel.
+
+Rows are collected on the worker thread and written as one record batch every 4096 rows
+(`setMaxRowsPerBatch()`), 64 MiB (`setMaxBatchBytes()`) or second (`setMaxBatchAge()`),
+at `flush()` and at `stop()`. A crash loses what is collected. The default file format
+also needs the footer that `stop()` writes; with `ArrowIPCSink::Format::Stream`
+(`.arrows` files, read with `pyarrow.ipc.open_stream()`) every batch already written
+survives a crash. After `stop()` and `start()` the sink writes new numbered files.
+[arrow_ipc.cpp](../data_tamer_cpp/examples/arrow_ipc.cpp) is a complete example.
 
 ### Publishing on ROS 2
 

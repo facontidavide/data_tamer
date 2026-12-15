@@ -48,7 +48,10 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     `sinks/`.
   - `include/data_tamer_v2/data_tamer_parser.hpp`: standalone C++ decoder, no
     dependency on the library.
-  - `src/`: implementation; `src/sinks/` for MCAPSink, MCAPRingSink, ROS2PublisherSink.
+  - `src/`: implementation; `src/sinks/` for MCAPSink, MCAPRingSink, ROS2PublisherSink
+    and the experimental ArrowIPCSink (`arrow_ipc_sink.cpp`, built only with
+    `DATA_TAMER_ARROW`; tests in `tests/arrow_ipc_sink_tests.cpp`, example
+    `examples/arrow_ipc.cpp`).
     Library-private headers: `shared_state.hpp` (ChannelSharedState, AtomicWordTable),
     `write_mutex.hpp`, `spin_pause.hpp`, `waiter_count.hpp`, `realtime_sanitizer.hpp`
     (`details::AllowedRealTimeCall`). Not installed; tests and benchmarks have `src/` on
@@ -63,7 +66,8 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     on Linux, `rtsan_test` (`rtsan_tests.cpp`, built with `-fsanitize=realtime`).
     The gtest programs come from `data_tamer_add_gtest()`.
   - `examples/`: T01 to T08, the progressive joint-controller tutorial (see its
-    `README.md`); `mcap_1m_per_sec` and `ros2_publisher` (ROS only) are separate demos.
+    `README.md`); `mcap_1m_per_sec`, `ros2_publisher` (ROS only) and `arrow_ipc`
+    (`DATA_TAMER_ARROW` only) are separate demos.
   - `benchmarks/`: built only when Google Benchmark is found. `parser_benchmark` times
     the standalone parser (`ParseSnapshot()`) on snapshots the library takes.
   - MCAP is not in the tree. Under ROS 2 it is `mcap_vendor`. Otherwise CMake downloads
@@ -72,6 +76,16 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     `DATA_TAMER_USE_SYSTEM_MCAP` finds an installed package (conan). The downloaded
     headers and MIT `LICENSE` are installed in `include/data_tamer_v2_mcap/mcap`, an
     include directory of the target that holds nothing else.
+  - nanoarrow is not in the tree either. `-DDATA_TAMER_ARROW=ON` (default OFF) fetches
+    nanoarrow 0.9.0 (git, pinned by commit) and compiles its core, IPC and flatcc
+    runtime sources into the library as the OBJECT library `data_tamer_nanoarrow`, with
+    the C symbol prefix `DataTamer2Arrow` and hidden visibility (set in the generated
+    `nanoarrow_config.h`); `arrow_ipc_sink.cpp` includes its headers inside
+    `#pragma GCC visibility push(hidden)`, after the standard headers, and its Pimpl is
+    hidden too, so libdata_tamer exports nothing of nanoarrow (check with
+    `nm -D --defined-only`). It defines `DATA_TAMER_HAS_ARROW` (PUBLIC). Offline, pass
+    `-DFETCHCONTENT_SOURCE_DIR_DATA_TAMER_NANOARROW=<checkout>`. In shared builds
+    `datatamer_test` links its own copy of the objects to read the files back.
   - `cmake/`: `Findzstd.cmake` and `Findlz4.cmake` (the imported targets
     `data_tamer::zstd` and `data_tamer::lz4`, adapted from Meta's modules: keep their
     Apache-2.0 notice), the installed config `data_tamerConfig.cmake.in`, and
@@ -161,6 +175,9 @@ cmake --build --preset debug
 ctest --preset debug            # every gtest case is its own ctest entry
 ctest --preset debug -R 'WireFormat'
 ```
+
+Add `-DDATA_TAMER_ARROW=ON` to any preset to build and test the experimental
+ArrowIPCSink (`ctest --preset debug -R ArrowIPCSink`).
 
 Other presets: `release` (adds benchmarks), `asan`, `tsan` (runs the tests through
 `tests/run_under_tsan.sh`), `rtsan` (`clang++-21`: builds only `rtsan_test` and the

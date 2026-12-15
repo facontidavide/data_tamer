@@ -102,6 +102,7 @@ flowchart LR
 | `MCAPSink` | `data_tamer_v2/sinks/mcap_sink.hpp` |
 | `MCAPRingSink`, `MCAPRingOptions` | `data_tamer_v2/sinks/mcap_ring_sink.hpp` |
 | `ROS2PublisherSink`, `ROS2PublisherOptions` | `data_tamer_v2/sinks/ros2_publisher_sink.hpp` |
+| `ArrowIPCSink` (only with `-DDATA_TAMER_ARROW=ON`) | `data_tamer_v2/sinks/arrow_ipc_sink.hpp` |
 | `DummySink` (tests) | `data_tamer_v2/sinks/dummy_sink.hpp` |
 | `ToSnapshotView(const Snapshot&)`, for the parser | `data_tamer_v2/decode.hpp` |
 | `ForEachSnapshot()`, `ForEachValue()` (read an MCAP file) | `data_tamer_v2/mcap_reader.hpp` |
@@ -614,6 +615,7 @@ calling thread, serialized with the other callbacks. Each sink finishes itself t
 | `MCAPSink` | `stopRecording()`: closes the file, which is then complete (summary and footer written). |
 | `MCAPRingSink` | `flushPendingDump()`: writes a dump requested but not yet triggered or completed, and waits for the writer. |
 | `ROS2PublisherSink` | `flush()`: publishes the partial batch and a schema catalog whose publication failed. |
+| `ArrowIPCSink` | Writes the buffered rows of every channel and closes the files (footer written). |
 | Custom sinks | Nothing, unless they override `onStop()`. |
 
 - `onStop()` runs once per stop. A second `stop()` without `start()` in between does not
@@ -821,6 +823,53 @@ recorder->stop();
   If it stays below `window` while `evicted_by_capacity` grows, raise `capacity_bytes`.
   The records are in delivery order, so with several channels the two values can be off
   by the delivery skew between channels.
+
+### ArrowIPCSink (experimental)
+
+`ArrowIPCSink` (`data_tamer_v2/sinks/arrow_ipc_sink.hpp`) writes one Apache Arrow IPC
+file per channel (per schema hash). It exists only when the library is built with
+`-DDATA_TAMER_ARROW=ON` (default OFF), which downloads nanoarrow 0.9.0 and compiles it
+into the library with hidden symbols; the build then defines `DATA_TAMER_HAS_ARROW`
+(PUBLIC). Guard code that must also build without it with
+`#ifdef DATA_TAMER_HAS_ARROW`. The header always compiles; without the option the
+class has no definition and linking fails.
+
+```cpp
+auto arrow = ArrowIPCSink::create("logs");                    // Format::File, ".arrow"
+// ArrowIPCSink::create("logs", ArrowIPCSink::Format::Stream) // ".arrows"
+arrow->sink().setMaxRowsPerBatch(4096);    // default 4096, at least 1
+arrow->sink().setMaxBatchBytes(64 << 20);  // default 64 MiB, at most 1 GiB
+arrow->sink().setMaxBatchAge(1s);          // default 1 s, 0 disables
+channel->addDataSink(arrow);
+```
+
+- File names: `<directory>/<channel name>.arrow`, characters other than letters, digits,
+  `-`, `_` and `.` replaced by `_`. A first name that exists is overwritten. A name the
+  sink has used (same channel name twice, restart after `stop()`) gets a number, as
+  `MCAPSink` rollovers do; existing numbered names are skipped. `files()` lists the
+  files opened so far. A file is opened when its first batch is written.
+- Columns: `timestamp` (`timestamp[ns]`, no time zone, not nullable; renamed with a
+  leading `_` while a field has that name), then one nullable column per top-level
+  field, named as the field (no nesting by `/`). A disabled field is null in its rows.
+- Types: `bool`, `int8`..`uint64`, `float32` (`float`), `float64` (`double`) as named;
+  `char` as `uint8`; `string` as `utf8`, invalid UTF-8 replaced by U+FFFD as the
+  reference decoders do; `T[]` as `list<T>`; `T[N]` as `fixed_size_list<T, N>`; a custom
+  type as `struct`. Nested values are never null.
+- Schema metadata: `data_tamer.channel_name`, `data_tamer.schema_hash` (decimal),
+  `data_tamer.schema` (the schema text).
+- Not representable: an opaque custom type (a `CustomSerializer` whose `typeSchema()`
+  has its own encoding) or a type that contains itself. The first snapshot of such a
+  channel throws (counted in `SinkWorker::errors()`); the channel is not recorded.
+- A snapshot that does not match its schema throws and is not written; the rows before
+  it are kept. A write error throws once, closes that channel's file and drops the
+  channel until `start()`.
+- Batches: rows are decoded and buffered in `onSnapshot()` on the worker thread (never
+  on the snapshot thread), and written as one record batch when a limit above is
+  reached (the age is checked at each snapshot of any channel), at `flush()` (any
+  thread) and at `stop()`. A crash loses the buffered rows. `Format::File` (Feather v2:
+  `pyarrow.feather.read_table`, `polars.read_ipc`, DuckDB) needs the footer that
+  `stop()` writes; in `Format::Stream` every written batch stays readable.
+- Little-endian hosts only, like the payload it reads.
 
 ### ROS2PublisherSink
 

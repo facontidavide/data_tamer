@@ -37,6 +37,10 @@ endif()
 
 CompileExample(mcap_1m_per_sec)
 
+if(DATA_TAMER_ARROW)
+    CompileExample(arrow_ipc)
+endif()
+
 if(DATA_TAMER_BUILD_ROS)
     CompileExample(ros2_publisher)
     if(DATA_TAMER_INSTALL)
