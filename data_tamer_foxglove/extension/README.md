@@ -1,12 +1,12 @@
 # data_tamer for Foxglove
 
 Plot data_tamer ROS 2 snapshots in Foxglove desktop or web, or inspect rosbag2
-recordings of those topics (including rosbag2 MCAP storage). Version 2.0.0
+recordings of those topics (including rosbag2 MCAP storage). It
 supports schema versions 4 and 5 (line format and YAML).
 
 ## Install
 
-Download `data_tamer.data-tamer-foxglove-2.0.0.foxe` from the GitHub release or
+Download `data_tamer.data-tamer-foxglove-<version>.foxe` from the GitHub release or
 its pull-request workflow artifact. Install the local file in Foxglove's
 Extensions settings, or drag it onto the Extensions sidebar. Reload the layout
 if the conversions do not appear; UI labels may differ between app versions.

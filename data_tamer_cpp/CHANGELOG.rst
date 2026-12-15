@@ -2,8 +2,8 @@
 Changelog for package data_tamer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Unreleased
-----------
+2.2.0 (2026-12-16)
+------------------
 * Experimental ``ArrowIPCSink`` (``data_tamer_v2/sinks/arrow_ipc_sink.hpp``): writes one
   Apache Arrow IPC file per channel (file format, which pyarrow, polars and DuckDB read,
   or stream format), with a timestamp column and one column per field. Vectors become

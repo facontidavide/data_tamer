@@ -236,7 +236,7 @@ repository root:
 cd data_tamer_foxglove/extension
 npm ci                        # offline: add --offline --no-audit --no-fund (cached packages)
 npm test                      # type-check/compile to .test-dist, then node --test
-npm run package               # production build + data_tamer.data-tamer-foxglove-2.0.0.foxe
+npm run package               # production build + data_tamer.data-tamer-foxglove-<version>.foxe
 npm run local-install         # optional desktop install on a development machine
 ```
 
@@ -424,7 +424,7 @@ decoders and Foxglove extension (2.0.0 until the 2.0.0 tag). It lives in:
 - `data_tamer_cpp/conanfile.py`, `version`;
 - `python/data_tamer_parser.py`, `__version__`;
 - `data_tamer_foxglove/package.json`, `version` (keep `package-lock.json` consistent);
-- `data_tamer_foxglove/extension/package.json`, `version` (2.0.0; keep its lockfile consistent);
+- `data_tamer_foxglove/extension/package.json`, `version` (keep its lockfile consistent);
 - `data_tamer_cpp/CHANGELOG.rst` and `data_tamer_msgs/CHANGELOG.rst`: the head section
   of both is "Unreleased" until the release commit renames it to `x.y.z (date)` (bloom
   makes each package's `debian/changelog` from its own; "* No changes" when empty).

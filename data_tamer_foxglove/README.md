@@ -1,6 +1,6 @@
 # @data-tamer/parser
 
-Synchronous TypeScript ESM decoder for data_tamer snapshots, version 2.0.0.
+Synchronous TypeScript ESM decoder for data_tamer snapshots.
 Node 22 or an ES2022 browser; no runtime dependencies. The Foxglove extension
 is in [`extension/`](extension/README.md): it bundles these sources for ROS 2
 topics and rosbag2 recordings, with its own build, tests and `.foxe` packaging.
