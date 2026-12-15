@@ -6,6 +6,7 @@
 #include "data_tamer_v2/channel.hpp"
 #include "data_tamer_v2/sinks/mcap_ring_sink.hpp"
 
+#include <array>
 #include <vector>
 
 namespace probe
@@ -13,14 +14,17 @@ namespace probe
 using namespace DataTamer2;
 
 // The default timestamp argument, NsecSinceEpoch(), is checked at the call too.
-SnapshotResult
-controlCycle(LogChannel& channel, LoggedValue<double>& value, const RegistrationID& id,
-             SinkWorker& worker, MCAPRingSink& ring, [[maybe_unused]] double* extra,
-             [[maybe_unused]] LoggedValue<std::vector<double>>* vector) noexcept
+SnapshotResult controlCycle(LogChannel& channel, LoggedValue<double>& value,
+                            const RegistrationID& id, SinkWorker& worker,
+                            MCAPRingSink& ring, [[maybe_unused]] double* extra,
+                            [[maybe_unused]] LoggedValue<std::vector<double>>* vector,
+                            PublishedValue<std::array<double, 3>>& published) noexcept
     [[clang::nonblocking]]
 {
   value.set(value.get() + 1.0);
   value.setEnabled(value.isEnabled());
+  published.set({ 1.0, 2.0, 3.0 });
+  published.setEnabled(published.isEnabled());
   (void)channel.trySetEnabled(id, channel.isEnabled(id));
   (void)channel.writeLockContended();
   (void)channel.writeLockWaitMaxNs();

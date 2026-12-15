@@ -91,6 +91,8 @@ struct Loop
   CustomValue custom;
   std::shared_ptr<HoldingSerializer> serializer = std::make_shared<HoldingSerializer>();
   RegistrationID custom_id = channel->registerCustomValue("custom", &custom, serializer);
+  std::shared_ptr<PublishedValue<std::array<double, 3>>> published =
+      channel->createPublishedValue<std::array<double, 3>>("published");
   SinkWorker* worker = nullptr;
   MCAPRingSink* ring = nullptr;
   std::atomic<pid_t> worker_tid{ 0 };
@@ -134,6 +136,9 @@ SnapshotResult cycle(const Loop& loop) noexcept [[clang::nonblocking]]
   (void)loop.channel->isEnabled(loop.id);
   loop.value->setEnabled(true);
   (void)loop.value->isEnabled();
+  loop.published->set({ 1.0, 2.0, 3.0 });
+  loop.published->setEnabled(true);
+  (void)loop.published->isEnabled();
   (void)loop.channel->writeLockContended();
   (void)loop.channel->writeLockWaitMaxNs();
   (void)loop.channel->payloadReallocations();

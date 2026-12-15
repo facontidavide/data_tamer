@@ -141,6 +141,11 @@ struct LogChannel::Pimpl
   {
     std::string name;
     ValuePtr holder;
+    // Set by setValueSource() for a PublishedValue: a snapshot points `holder` to
+    // what acquire(source) returns before it sizes and serializes the value. Written
+    // under the write mutex, or, by unregister(), once no snapshot reads the series.
+    details::ValueSourceFn acquire = nullptr;
+    void* source = nullptr;
   };
   std::string channel_name;
   TypesRegistry type_registry;  // control_mutex
@@ -151,6 +156,10 @@ struct LogChannel::Pimpl
   std::atomic<uint64_t> write_lock_contended{ 0 };
   std::atomic<uint64_t> write_lock_wait_max_ns{ 0 };
   ActiveMask active_mask;  // write mutex held; independent of retained slots
+  // The series given a source by setValueSource(), once each (a series is never
+  // erased, and unregister() only clears its source). Write mutex held. Every
+  // registration reserves room for one more, so setValueSource() allocates nothing.
+  std::vector<uint32_t> sources;
   size_t payload_capacity = 0;
   size_t pool_capacity = 0;  // 0: SnapshotPool::defaultCapacity() at startLogging()
   std::atomic<uint64_t> payload_reallocations{ 0 };
@@ -204,6 +213,21 @@ struct LogChannel::Pimpl
        shared->mask_dirty.exchange(false, std::memory_order_seq_cst))
     {
       rebuildMask();
+    }
+  }
+
+  // Caller holds write_mutex with the mask refreshed. Points the holder of each
+  // enabled value that has a source (a PublishedValue) to the newest published buffer.
+  // The mask is tested first: unregister() clears the source of a series that no
+  // snapshot reads any more without the write mutex.
+  void acquireSources()
+  {
+    for(const uint32_t i : sources)
+    {
+      if(GetBit(active_mask, i) && series[i].acquire)
+      {
+        series[i].holder.rebind(series[i].acquire(series[i].source));
+      }
     }
   }
 
@@ -471,6 +495,7 @@ RegistrationID LogChannel::registerValueWithTypes(const std::string& name,
     instance.name = name;
     instance.holder = std::move(value_ptr);
     _p->series.reserve(_p->series.size() + 1);
+    _p->sources.reserve(_p->series.size() + 1);  // see setValueSource()
     _p->schema.fields.reserve(_p->schema.fields.size() + 1);
     std::vector<decltype(_p->schema.custom_types)::iterator> added_types;
     added_types.reserve(types.size());
@@ -624,7 +649,27 @@ void LogChannel::unregister(const RegistrationID& id)
   }
   _p->shared->setUnregistered(id.index_);
   _p->waitQuiescent();
-  _p->series[id.index_].holder.detach();
+  auto& instance = _p->series[id.index_];
+  instance.holder.detach();
+  instance.acquire = nullptr;
+  instance.source = nullptr;
+}
+
+void LogChannel::setValueSource(const RegistrationID& id, details::ValueSourceFn acquire,
+                                void* source)
+{
+  // The write mutex keeps snapshots out while the series changes (it nests in the
+  // caller's own transaction); then control_mutex, in the lock order.
+  const WriteTransaction transaction(*_p->shared);
+  std::lock_guard const lock(_p->control_mutex);
+  if(!_p->shared->isCurrent(id) || !_p->shared->isRegistered(id.index_))
+  {
+    throw std::invalid_argument("setValueSource: stale or invalid RegistrationID");
+  }
+  auto& instance = _p->series[id.index_];
+  instance.acquire = acquire;
+  instance.source = source;
+  _p->sources.push_back(id.index_);  // within the capacity registration reserved
 }
 
 bool LogChannel::addDataSink(std::shared_ptr<SinkWorker> sink)
@@ -1270,6 +1315,7 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
   // active bit acquires registration's initialized holder through its SC flag
   // load; see refreshMaskIfDirty() for the ordering argument.
   _p->refreshMaskIfDirty();
+  _p->acquireSources();
   // The serializers, called to size and to serialize, are the only code on the real-time
   // path that can throw: user code, or SerializeMe when a container changed size outside
   // scopedWrite(). tryTakeSnapshot() is noexcept: it counts the exception and returns

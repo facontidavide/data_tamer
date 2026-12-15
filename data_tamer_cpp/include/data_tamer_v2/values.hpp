@@ -113,6 +113,12 @@ public:
   [[nodiscard]] uint16_t vectorSize() const { return array_size_; }
 
 private:
+  friend class LogChannel;
+
+  /// Points to another object of the type this was built for: the buffer a
+  /// PublishedValue hands to a snapshot.
+  void rebind(const void* pointer) noexcept { v_ptr_ = pointer; }
+
   const void* v_ptr_ = nullptr;
   SerializeFn serialize_fn_ = &ValuePtr::serializeNone;
   SizeFn size_fn_ = &ValuePtr::sizeNone;

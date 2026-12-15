@@ -38,7 +38,8 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
   - `include/data_tamer_v2/`: public headers. `channel.hpp` (LogChannel, SnapshotResult,
     `accepted()`),
     `data_tamer.hpp` (ChannelsRegistry), `data_sink.hpp` (DataSink, SinkWorker,
-    SinkWorkerOf, Snapshot, SnapshotRef), `logged_value.hpp`, `names.hpp`, `types.hpp`
+    SinkWorkerOf, Snapshot, SnapshotRef), `logged_value.hpp`, `published_value.hpp`
+    (PublishedValue, the three-buffer value a writer swaps in), `names.hpp`, `types.hpp`
     (Schema, BasicType), `custom_types.hpp`, `values.hpp`, `fwd.hpp`, `decode.hpp`
     (`ToSnapshotView()` of a Snapshot for the parser), `mcap_reader.hpp`
     (`ForEachSnapshot()`, `ForEachValue()`: header-only MCAP file reading),
@@ -263,11 +264,13 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   throw. It covers `tryTakeSnapshot()` once logging started and what it reaches
   (`SnapshotPool::tryAcquire`, `WriteMutex::tryLockWithSpin`, `ValuePtr` serialization,
   `SinkWorker::tryPush` and its per-channel queue, filled by one producer at a time
-  under the channel's write mutex), scalar `LoggedValue::set()`/`get()`,
-  `trySetEnabled()`, `accepted()` and `MCAPRingSink::requestDump()`. Tests assert it
-  with `AllocCounter::Scope` (`tests/alloc_counter.hpp`): add one when you touch these
-  paths. Before logging started, `tryTakeSnapshot()` without a sink reads the atomic
-  `sink_count` and returns `no_sinks`, real-time as well; with a sink, its first call
+  under the channel's write mutex, and the `ValueSourceFn` of each PublishedValue),
+  scalar `LoggedValue::set()`/`get()`, `PublishedValue::set()`/`publish()` (as far as
+  the copy of `T` and the user's writer are), `trySetEnabled()`, `accepted()` and
+  `MCAPRingSink::requestDump()`. Tests assert it with `AllocCounter::Scope`
+  (`tests/alloc_counter.hpp`): add one when you touch these paths. Before logging
+  started, `tryTakeSnapshot()` without a sink reads the atomic `sink_count` and returns
+  `no_sinks`, real-time as well; with a sink, its first call
   runs `startLogging()` (a throw returns `start_failed`) and is not real-time, like
   `takeSnapshot()`: `details::notifyBlockingCall()` reports it to RTSan.
   `takeSnapshot()` may block and grow a slot; keep the two variants distinct. Nothing is
@@ -295,8 +298,9 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   and `NsecSinceEpoch()`) is `noexcept` and `DATA_TAMER_NONBLOCKING` (`details/abi.hpp`:
   `[[clang::nonblocking]]` on Clang 20 or later) on the declaration and the out-of-line
   definition (`tryTakeSnapshot()` catches what a serializer throws). Clang infers the
-  attribute for the scalar `LoggedValue::set()`/`get()`. A new real-time function gets the macro, a call in
-  `tests/compile_fail/nonblocking_caller.cpp` and one in `cycle()` of
+  attribute for the scalar `LoggedValue::set()`/`get()` and for `PublishedValue::set()`
+  of a `T` whose copy assignment is non-blocking. A new real-time function gets the
+  macro, a call in `tests/compile_fail/nonblocking_caller.cpp` and one in `cycle()` of
   `tests/rtsan_tests.cpp`. The futex calls the bullet above allows run inside
   `details::AllowedRealTimeCall` (`src/realtime_sanitizer.hpp`), and nothing else does.
 - `onSchema()`/`onSnapshot()`/`onStop()`/`onStart()` are serialized by the SinkWorker,
@@ -322,6 +326,18 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   release. Because consumers compile no code of the transaction chain, the chain is one
   per process, also with consumers built with `-fvisibility=hidden`;
   `tests/visibility_tests.cpp` checks it in shared builds.
+- A `PublishedValue<T>` never takes the write mutex on its writer side, and its
+  snapshot side never waits: that is its whole purpose, keep it so (the exchange is
+  described in `published_value.hpp`). Under the write mutex, after the mask refresh,
+  `Pimpl::acquireSources()` calls the `ValueSourceFn` of each enabled series listed in
+  `Pimpl::sources` and points its `ValuePtr` at the buffer returned
+  (`ValuePtr::rebind()`, private to LogChannel); it tests the active mask before it
+  reads a source, like every read of a holder. `createPublishedValue()` calls
+  `registerValue()`, then `setValueSource()`, which allocates nothing (every
+  registration reserves room in `sources`), so a failed creation leaves the channel
+  unchanged; `unregister()` clears the source. The layout of `PublishedValue`,
+  `ValueSourceFn` and the buffer exchange are compiled into consumers: frozen once
+  released (see "Versioning and ABI policy").
 - A registration changes the channel in one step, in `registerValueWithTypes()`:
   everything that can throw runs first and `addSeries()` is the last change; the
   templates only collect custom types (`discoverTypes()`, which also checks that a
@@ -430,14 +446,16 @@ that major. That is frozen inside 2.x:
   inline `LogChannel::stats()` calls it), `TypesRegistry::findOrCreate` and `replace`,
   the `WriteTransaction` constructor and destructor, which `scopedWrite()`, the guards
   and non-scalar `LoggedValue`s call, and `details::setSeriesEnabled` and
-  `isSeriesEnabled`, which `LoggedValue::setEnabled()` and `isEnabled()` call) and the
-  lock contract between them.
+  `isSeriesEnabled`, which `LoggedValue::setEnabled()` and `isEnabled()` call, and
+  `LogChannel::setValueSource`, which `createPublishedValue()` calls) and the lock
+  contract between them.
   Nothing in the tree calls `addCustomType` any more: it stays for binaries built
   against older headers, whose `registerValue` templates call it;
 - the size, alignment and member offsets of every type in `tests/abi_tests.cpp`:
   by-value structs (`ChannelDefaults`, `MCAPRingOptions`, `ROS2PublisherOptions`,
   `Snapshot`, `Schema`, ...), the classes whose inline code runs in consumers
-  (`LoggedValue<T>`, `ValuePtr`, `WriteTransaction`, `ConstPtr`, `MutablePtr`) and
+  (`LoggedValue<T>`, `PublishedValue<T>`, `ValuePtr`, `WriteTransaction`, `ConstPtr`,
+  `MutablePtr`) and
   the Pimpl classes (their pointer members). Pinning `Snapshot`, `MCAPRingDump` and
   `Schema` completely is deliberate, although a field appended to them would be safe
   for readers. The exact byte values are for x86_64 only (other platforms lay out the
@@ -449,7 +467,8 @@ that major. That is frozen inside 2.x:
 - the vtables of `DataSink` and `CustomSerializer` (see Invariants). abidiff cannot see
   `CustomSerializer`'s in the library, which is why the check also builds a probe;
 - the inline protocols: the `registerValue` templates, the payload encoding and schema
-  text (any wire revision, see Invariants). The transaction chain and the series flag
+  text (any wire revision, see Invariants), and the buffer exchange of `PublishedValue`
+  with the signature of `details::ValueSourceFn`. The transaction chain and the series flag
   word are not among them: their code is in the library, and only the size of
   `WriteTransaction` reaches consumers;
 - the MCAP version that CMake downloads (2.1.3). libdata_tamer compiles the MCAP
@@ -487,10 +506,11 @@ from the baseline and from the checkout and compares them with libabigail's `abi
 restricted to the installed headers (`--drop-private-types`; the Pimpl structs are
 private). A second comparison covers what consumers compile into their own binaries:
 `tools/abi_probe.cpp` derives from `DataSink` and `CustomSerializer`, calls the inline
-`stats()` functions and instantiates the `registerValue`, `LoggedValue` and guard
-templates, so that vtables and inline layouts that the library never defines are in the
-debug info (keep it to the stable API). The check fails when an exported function or
-variable is removed or changed (a vtable, a by-value struct that grew) unless the SONAME
+`stats()` functions and instantiates the `registerValue`, `LoggedValue`,
+`PublishedValue` and guard templates, so that vtables and inline layouts that the
+library never defines are in the debug info (keep it to the stable API). The check
+fails when an exported function or variable is removed or changed (a vtable, a by-value
+struct that grew) unless the SONAME
 differs; added ones pass. The baseline is the highest release tag of the same major
 version, or, while there is none (before 2.0.0), the merge base with the base branch
 (the previous commit on a push to `main`). Locally:

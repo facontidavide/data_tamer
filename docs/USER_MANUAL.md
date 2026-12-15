@@ -76,7 +76,8 @@ Choose by who writes the value:
 | Written by | Register it with |
 |---|---|
 | Only the thread that takes the snapshots | `registerValue("x", &x)`: borrowed, so `x` must outlive the registration or be unregistered first. |
-| Another thread | `createLoggedValue<T>("x")`: the channel owns it. A scalar is atomic; a struct or vector goes through `getMutablePtr()`. Raw `registerValue()` variables are written inside `scopedWrite()`, which also keeps several values consistent. |
+| Another thread, a number | `createLoggedValue<T>("x")`: the channel owns it, and a scalar is atomic. |
+| Another thread, a struct, array, vector or text | `createPublishedValue<T>("x")`: the writer swaps buffers and never delays a snapshot. The older ways take the write mutex, so a snapshot may wait for them: a non-scalar `createLoggedValue<T>("x")`, and a raw `registerValue()` variable written inside `scopedWrite()`. |
 
 See [Writing values from other threads](#writing-values-from-other-threads).
 `registerValue("x", &x)` borrows the pointer and reads it at every snapshot until
@@ -95,7 +96,7 @@ speed->set(0.5);
 ```
 
 The `LoggedValue` destructor waits for a snapshot in progress, so don't drop the last
-`shared_ptr` on a real-time thread.
+`shared_ptr` on a real-time thread. The same goes for a `PublishedValue`.
 
 ### Names
 
@@ -118,7 +119,8 @@ channel->registerValue(name, &x);
 ### Enabling and disabling
 
 `setEnabled(id, false)` stops recording a value until `setEnabled(id, true)`. A disabled
-value costs one bit per snapshot, and `LoggedValue::set()` doesn't re-enable it. Turning
+value costs one bit per snapshot, and `set()` on a `LoggedValue` or `PublishedValue`
+doesn't re-enable it. Turning
 values on and off is much cheaper than registering and unregistering them, and it is
 allowed after the schema froze.
 
@@ -163,6 +165,8 @@ threads follow these rules:
 
 - a scalar `LoggedValue` (a number, `bool` or enum) is atomic, and `set()` is safe from
   any thread;
+- a `PublishedValue` (a struct, an array, a vector, a text) is written by one thread,
+  which swaps buffers with the snapshot and takes no lock;
 - a non-scalar `LoggedValue` (a struct, a vector) locks the channel's write mutex in
   `set()` and `get()`;
 - a variable registered with `registerValue()` is written only inside a transaction.
@@ -181,6 +185,36 @@ To keep several values consistent with each other, write them in one transaction
 
 The snapshot thread sees all of the writes or none. Keep transactions short, because the
 snapshot thread waits for them.
+
+### Without ever blocking the snapshot
+
+A transaction, a pointer guard and the `set()` of a non-scalar `LoggedValue` hold the
+channel's write mutex. While they do, `takeSnapshot()` waits and `tryTakeSnapshot()`
+gives up with `blocked`. A `PublishedValue` avoids both:
+
+```cpp
+struct Target { double x = 0, y = 0, speed = 0; };  // with a TypeDefinition
+
+auto target = channel->createPublishedValue<Target>("target");
+target->set({ 3.0, 4.0, 0.5 });  // from the planner thread
+```
+
+It holds three copies of the value. `set()` fills the copy only the writer sees and
+swaps it in with one atomic exchange; a snapshot swaps the newest copy out and records
+it. Neither side locks or waits, also when the writer is preempted halfway through a
+write, and a value is never recorded half-written. Put fields that must appear together
+in one struct: that replaces the transaction.
+
+- One thread at a time writes a given `PublishedValue`.
+- `publish(writer)` calls `writer(T&)` on the writer's copy and then swaps it in, which
+  fills a vector without a temporary. That copy holds an older value, not the last one
+  you published, so assign all of it.
+- There is no `get()`. Keep your own copy if you need to read the value back.
+- For a single number, a scalar `LoggedValue` is cheaper.
+
+If the other threads of a channel write only scalar `LoggedValue`s and
+`PublishedValue`s, and one thread takes the snapshots, `tryTakeSnapshot()` never
+returns `blocked`.
 
 ## Real-time use
 
@@ -228,7 +262,8 @@ void controlCycle() noexcept [[clang::nonblocking]]
 ```
 
 - `-Wfunction-effects` reports, at compile time, a call in it that is not nonblocking:
-  `takeSnapshot()`, a registration, a non-scalar `LoggedValue::set()`.
+  `takeSnapshot()`, a registration, a non-scalar `LoggedValue::set()`. The `set()` of a
+  `PublishedValue` of numbers (a struct, an array) passes.
 - `-fsanitize=realtime` (RTSan) reports, at run time, every allocation, lock and system
   call made inside it, data_tamer's included, also with a prebuilt data_tamer, and
   `takeSnapshot()`. On Linux (ELF) only, the few that data_tamer makes on purpose are
@@ -548,7 +583,7 @@ Check what `takeSnapshot()` or `tryTakeSnapshot()` returns:
 | `partial`, `rejected` | Some or all sinks are stopped. | `start()` the worker, or detach it. |
 | `no_sinks` | No sink is attached. | Attach one. |
 | `oversize` | A vector outgrew the slot (`tryTakeSnapshot()` only). | Raise `setPayloadCapacity()`. |
-| `blocked` | A writer or another snapshot held the write mutex too long (`tryTakeSnapshot()`), or the calling thread holds it itself (both). | Shorten `scopedWrite()` scopes; release guards before a snapshot. |
+| `blocked` | A writer or another snapshot held the write mutex too long (`tryTakeSnapshot()`), or the calling thread holds it itself (both). | Publish the value with `createPublishedValue()`, which takes no mutex; otherwise shorten `scopedWrite()` scopes and release guards before a snapshot. |
 | `serialize_failed` | A serializer threw inside `tryTakeSnapshot()` (`takeSnapshot()` lets the exception through): a custom serializer failed, or another thread changed a vector without `scopedWrite()`, so it no longer fit. | Fix the serializer; write shared variables inside `scopedWrite()`. |
 | `start_failed` | The first `tryTakeSnapshot()` called `startLogging()`, which threw (a sink's `onSchema()`, an allocation); `takeSnapshot()` throws instead. | Fix the sink; the next call retries. |
 
@@ -578,7 +613,8 @@ grew, a member of a moved object, or a member declared after the channel. See
 
 ### Values that belong together come from different cycles
 
-Another thread writes them separately. Write them in one
+Another thread writes them separately. Put them in one struct and publish it with a
+`PublishedValue`, or write them in one
 [transaction](#writing-values-from-other-threads).
 
 ### The MCAP file is truncated or can't be opened
