@@ -2,7 +2,7 @@
 #include "data_tamer_v2/data_sink.hpp"
 #include "data_tamer_v2/contrib/SerializeMe.hpp"
 #include "data_tamer_v2/data_tamer.hpp"
-#include "data_tamer_v2/details/snapshot_pool.hpp"
+#include "snapshot_pool.hpp"
 #include "realtime_sanitizer.hpp"
 #include "shared_state.hpp"
 #include "waiter_count.hpp"
@@ -162,9 +162,12 @@ struct LogChannel::Pimpl
   std::vector<uint32_t> sources;
   size_t payload_capacity = 0;
   size_t pool_capacity = 0;  // 0: SnapshotPool::defaultCapacity() at startLogging()
+  // Entries of each sink's queue: pool_capacity or the default. Set with the pool.
+  size_t queue_capacity = 0;
   std::atomic<uint64_t> payload_reallocations{ 0 };
   std::atomic<uint64_t> dropped_oversize{ 0 };
   std::atomic<uint64_t> serialize_failures{ 0 };
+  std::atomic<uint64_t> pool_exhausted{ 0 };
   std::atomic<uint64_t> attempts{ 0 };  // takeSnapshot()/tryTakeSnapshot() calls
   std::atomic<uint64_t> accepted{ 0 };  // ... that at least one sink took
   std::shared_ptr<SnapshotPool> pool;
@@ -363,13 +366,33 @@ struct LogChannel::Pimpl
     return std::find(announcing.begin(), announcing.end(), worker) != announcing.end();
   }
 
-  // Gives sinks[i] its queue on the worker, as many entries as the pool has
-  // slots, then publishes the link to the snapshot thread. Caller holds
-  // control_mutex, and startLogging() created the pool. Throws (std::bad_alloc)
+  // What the attached sinks can hold together: each a full queue and the snapshot that
+  // its onSnapshot() has not returned from, and one more slot for the snapshot being
+  // taken. With that many slots no sink can take those of another, however long it
+  // stalls. Caller holds control_mutex.
+  [[nodiscard]] size_t slotsForSinks()
+  {
+    size_t slots = 1;
+    forEachLink([&](const SinkLink&) { slots += queue_capacity + 1; });
+    return slots;
+  }
+
+  // Gives `link`, one of `sinks`, its queue on the worker and the pool the slots for it.
+  // The slots in use come on top: some belong to queues detached and not drained yet.
+  // Caller holds control_mutex, and startLogging() created the pool. May throw
+  // std::bad_alloc.
+  void provideQueue(SinkLink& link)
+  {
+    pool->reserve(slotsForSinks() + pool->inUse());
+    link.ensureQueue(queue_capacity);
+  }
+
+  // Gives sinks[i] its queue, then publishes the link to the snapshot thread. Caller
+  // holds control_mutex, and startLogging() created the pool. Throws (std::bad_alloc)
   // before anything is published.
   void publish(size_t i)
   {
-    sinks[i]->ensureQueue(pool->capacity());
+    provideQueue(*sinks[i]);
     published_sinks[i].store(sinks[i].get(), std::memory_order_seq_cst);
   }
 
@@ -921,13 +944,7 @@ uint64_t LogChannel::writeLockWaitMaxNs() const noexcept DATA_TAMER_NONBLOCKING
 
 uint64_t LogChannel::poolExhausted() const noexcept DATA_TAMER_NONBLOCKING
 {
-  // startLogging() creates the pool before it sets logging_started and never replaces
-  // it afterwards; before that no snapshot can have found it exhausted.
-  if(!_p->logging_started.load(std::memory_order_acquire))
-  {
-    return 0;
-  }
-  return _p->pool->exhausted();
+  return _p->pool_exhausted.load(std::memory_order_relaxed);
 }
 
 void LogChannel::setPayloadCapacity(size_t bytes)
@@ -1132,11 +1149,12 @@ void LogChannel::startLogging()
       _p->rebuildMask();
       const auto capacity = _p->initialPayloadCapacity();
       const auto mask_bytes = _p->active_mask.size();
-      const auto slots = _p->pool_capacity != 0 ?
-                             _p->pool_capacity :
-                             SnapshotPool::defaultCapacity(capacity, mask_bytes);
+      _p->queue_capacity = _p->pool_capacity != 0 ?
+                               _p->pool_capacity :
+                               SnapshotPool::defaultCapacity(capacity, mask_bytes);
       // Publish the pool only after every slot has reserved successfully.
-      _p->pool = std::make_shared<SnapshotPool>(slots, capacity, mask_bytes);
+      _p->pool =
+          std::make_shared<SnapshotPool>(_p->slotsForSinks(), capacity, mask_bytes);
     }
     transaction.reset();  // writers proceed while the sinks hear the schema
     // Announce to one sink at a time with the control mutex released: a sink
@@ -1169,11 +1187,11 @@ void LogChannel::startLogging()
     _p->pool.reset();
     throw;
   }
-  // Last step, under the lock: a queue for every link (as large as the pool;
-  // links attached from now on get theirs in addDataSink()), then every link
+  // Last step, under the lock: a queue for every link, and slots for it if the link is
+  // newer than the pool (later links get both in addDataSink()), then every link
   // published. A failed allocation, the only throw left, leaves the schema
   // frozen with its pool and nothing published; startLogging() can be called again.
-  _p->forEachLink([&](Pimpl::SinkLink& link) { link.ensureQueue(_p->pool->capacity()); });
+  _p->forEachLink([&](Pimpl::SinkLink& link) { _p->provideQueue(link); });
   for(size_t i = 0; i < _p->sinks.size(); ++i)
   {
     if(_p->sinks[i])
@@ -1273,7 +1291,7 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
     }
   }
   // Held until the last push: producers, when several threads take snapshots, are
-  // serialized over the pool scan, the active mask and the single-producer queues.
+  // serialized over the free slots, the active mask and the single-producer queues.
   std::lock_guard<WriteMutex> write_lock(write_mutex, std::adopt_lock);
   if(blocked)
   {
@@ -1288,23 +1306,29 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
   Pimpl::EpochGuard guard(*_p);
 
   std::array<Pimpl::SinkLink*, Pimpl::kMaxSinks> links{};
-  size_t last = links.size();  // slot of the last published link
+  std::array<bool, Pimpl::kMaxSinks> full{};  // links whose sink is a whole queue behind
+  size_t attached = 0;
+  size_t last = links.size();  // slot of the last published link with room
   for(size_t i = 0; i < links.size(); ++i)
   {
     links[i] = _p->published_sinks[i].load(std::memory_order_seq_cst);
     if(links[i])
     {
-      last = i;
+      ++attached;
+      full[i] = SinkWorker::isFull(*links[i]->queue);
+      last = full[i] ? last : i;
     }
   }
-  if(last == links.size())
+  if(attached == 0)
   {
     return SnapshotResult::no_sinks;  // removed while this call waited for the mutex
   }
-
-  auto* slot = _p->pool->tryAcquire();  // counts exhaustion itself
+  // No sink has room: lost for all of them, before any serializer runs. The pool itself
+  // runs out only if a sink retains references past its onSnapshot().
+  auto* slot = last == links.size() ? nullptr : _p->pool->tryAcquire();
   if(!slot)
   {
+    _p->pool_exhausted.fetch_add(1, std::memory_order_relaxed);
     return SnapshotResult::pool_exhausted;
   }
   SnapshotRef parent = SnapshotPool::adopt(_p->pool, slot);
@@ -1361,18 +1385,22 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
   snapshot.schema_hash = _p->schema.hash;
   snapshot.timestamp = timestamp;
 
-  // Each link but the last gets a clone; the last takes `parent` itself. A
+  // Each link with room but the last gets a clone; the last takes `parent` itself. A
   // refused push leaves its argument intact, so `parent` then still releases
   // its reference at scope exit, once.
-  size_t attached = 0, accepted = 0;
-  for(size_t i = 0; i <= last; ++i)
+  size_t accepted = 0;
+  for(size_t i = 0; i < links.size(); ++i)
   {
     auto* link = links[i];
     if(!link)
     {
       continue;
     }
-    ++attached;
+    if(full[i])
+    {
+      link->dropped.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
     const auto push = i == last ? link->sink->tryPush(*link->queue, std::move(parent)) :
                                   link->sink->tryPush(*link->queue, parent.clone());
     if(push == SinkWorker::Push::refused)

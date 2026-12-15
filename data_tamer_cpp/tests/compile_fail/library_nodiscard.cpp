@@ -3,7 +3,7 @@
 // is cast to void and the file compiles; each DT_IGNORE_* macro drops one cast, which
 // must then be an error.
 #include "data_tamer_v2/channel.hpp"
-#include "data_tamer_v2/details/snapshot_pool.hpp"
+#include "snapshot_pool.hpp"
 #include "data_tamer_v2/sinks/mcap_ring_sink.hpp"
 #include "data_tamer_v2/types.hpp"
 

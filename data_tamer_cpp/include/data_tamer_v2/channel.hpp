@@ -51,10 +51,12 @@ enum class SnapshotResult : uint8_t
 {
   /// Captured and queued on every attached sink.
   ok,
-  /// Captured, but some sinks refused it because their SinkWorker is stopped
-  /// (Stats::dropped_by_sink tells which).
+  /// Captured, but some sinks did not take it: their SinkWorker is stopped, or they have
+  /// fallen behind by the whole pool capacity (setPoolCapacity()). Stats::dropped_by_sink
+  /// tells which. The other sinks lose nothing.
   partial,
-  /// Captured, but every attached sink refused it (every SinkWorker is stopped).
+  /// Captured, but no attached sink took it: every SinkWorker is stopped, or some are and
+  /// the others have fallen behind by the whole pool capacity.
   rejected,
   /// No sink is attached: nothing captured. Before startLogging() the schema stays
   /// open.
@@ -63,7 +65,9 @@ enum class SnapshotResult : uint8_t
   /// threw, or the call came from a callback of an attached sink), so nothing is
   /// captured; the next call retries. takeSnapshot() throws instead.
   start_failed,
-  /// Sinks still hold every pool slot, so the sample is lost (see poolExhausted()).
+  /// Every attached sink has fallen behind by the whole pool capacity
+  /// (setPoolCapacity()), so the sample is lost and nothing captured (see
+  /// poolExhausted()).
   pool_exhausted,
   /// tryTakeSnapshot(): the payload outgrew the slot (see droppedOversize()).
   oversize,
@@ -352,7 +356,9 @@ public:
   /// Longest time takeSnapshot() blocked on the write mutex, in nanoseconds.
   [[nodiscard]] uint64_t writeLockWaitMaxNs() const noexcept DATA_TAMER_NONBLOCKING;
 
-  /// Snapshot attempts that found no free pool slot.
+  /// Snapshots lost because every attached sink had fallen behind by the whole pool
+  /// capacity (the result `pool_exhausted`). When only some had, Stats::dropped_by_sink
+  /// counts it.
   [[nodiscard]] uint64_t poolExhausted() const noexcept DATA_TAMER_NONBLOCKING;
 
   /// Sets the minimum payload bytes reserved by each pool slot. Zero (the default)
@@ -361,15 +367,16 @@ public:
   /// before startLogging(): it throws std::runtime_error afterwards.
   void setPayloadCapacity(size_t bytes);
 
-  /// Sets the number of pool slots: how many snapshots sinks may hold or have queued
-  /// at the same time. By default as many as fit in 8 MiB, at least 64 and at most 1024
-  /// (SnapshotPool::defaultCapacity()): 1 s at 1 kHz for a payload under 8 KB, enough
-  /// for a disk flush. Each attached sink gets a queue of the same size.
+  /// Sets how many snapshots each attached sink may have queued: how far it may fall
+  /// behind before it loses some. Every sink has that many for itself, so one that stalls
+  /// costs the others nothing, and memory grows with the number of sinks. By default as
+  /// many as fit in 8 MiB, at least 64 and at most 4096: 4 s at 1 kHz for a payload under
+  /// 1800 bytes, 1 s for one of 8 KB.
   /// Call it before startLogging(): it throws std::runtime_error afterwards, and
   /// std::invalid_argument for zero.
   void setPoolCapacity(size_t count);
 
-  /// Sets the pool size in time: ceil(stall_tolerance / snapshot_period) slots, enough
+  /// Sets the capacity in time: ceil(stall_tolerance / snapshot_period) slots, enough
   /// to absorb a sink stall of that length (200 ms at 1 kHz gives 200 slots). Both
   /// arguments must be positive (std::invalid_argument); otherwise as the count
   /// overload.
@@ -397,9 +404,10 @@ public:
   /// The most sinks a channel holds.
   static constexpr size_t kMaxSinks = 8;
 
-  /// Publications one attached sink refused because its SinkWorker is stopped. `sink`
-  /// only tells sinks apart (a removed worker's address can be reused): do not
-  /// dereference it.
+  /// Snapshots that one attached sink did not take because its SinkWorker is stopped or
+  /// it has fallen behind by the whole pool capacity (but not the `pool_exhausted` ones,
+  /// lost for every sink). `sink` only tells sinks apart (a removed worker's address can
+  /// be reused): do not dereference it.
   struct SinkDrops
   {
     const SinkWorker* sink = nullptr;

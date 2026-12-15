@@ -28,8 +28,9 @@ examples of a small robot arm, from a first MCAP recording to real-time logging 
 - A **sink** receives schemas and snapshots and does something with them: `MCAPSink`
   writes a file, `MCAPRingSink` keeps the last seconds in RAM, `ROS2PublisherSink`
   publishes ROS 2 messages, `ArrowIPCSink` (experimental) writes Arrow tables. Each sink runs in a `SinkWorker`, which owns its thread.
-- The **pool** is a fixed set of preallocated snapshots per channel, shared by its sinks.
-  A snapshot occupies a slot until every sink is done with it.
+- The **pool** holds a channel's preallocated snapshots. Each attached sink may have a
+  fixed number of them waiting, its own share: a sink that stalls uses up its share and
+  loses the next snapshots, and the other sinks lose nothing.
 - `ChannelsRegistry` creates channels by name and can attach default sinks to all of them.
 
 ## Registering values
@@ -272,12 +273,14 @@ void controlCycle() noexcept [[clang::nonblocking]]
   snapshot. Elsewhere (macOS) RTSan reports the release of the write mutex in the
   first `tryTakeSnapshot()`. A custom serializer that allocates is always reported.
 
-The pool is sized for you: as many slots as fit in 8 MiB, at least 64 and at most 1024.
-With a payload under 8 KB (1000 doubles) that is 1024 slots, one second at 1 kHz, longer
-than a disk flush (up to 200 ms). If a sink stalls longer, new snapshots are dropped with
-`pool_exhausted`, and `setPoolCapacity(stall, period)` sizes the pool for the stall you
-want to absorb. `setPayloadCapacity(bytes)` reserves room for vectors that grow at run
-time. Both must be called before `startLogging()`.
+The pool is sized for you: each attached sink may fall behind by as many snapshots as fit
+in 8 MiB, at least 64 and at most 4096. At 1 kHz that is four seconds for a payload under
+1800 bytes (225 doubles) and one second for 8 KB, longer than a disk flush (up to 200 ms).
+A sink that stalls longer loses the snapshots taken after that, and only that sink does:
+the call returns `partial`, or `pool_exhausted` when no sink had room.
+`setPoolCapacity(stall, period)` sizes the pool for the stall you want to absorb; its
+memory is reserved once per attached sink. `setPayloadCapacity(bytes)` reserves room for
+vectors that grow at run time. Both must be called before `startLogging()`.
 
 ## Sinks
 
@@ -428,9 +431,10 @@ To decode a snapshot there, pass `ToSnapshotView(*snapshot)` (`data_tamer_v2/dec
 to `DataTamerParser::ParseSnapshot()`, as
 [T07_custom_sink.cpp](../data_tamer_cpp/examples/T07_custom_sink.cpp) does.
 
-Keep `onSnapshot()` short: while it holds a snapshot, that slot of the channel's pool stays
-busy for every sink. For slow work, copy the snapshot (`DataTamer2::Snapshot copy =
-*snapshot;`) and hand the copy to your own thread. Override `onStop()` and `onStart()` if
+Keep `onSnapshot()` short: a sink that falls behind by more than the pool capacity loses
+snapshots. For slow work, or to keep a snapshot, copy it (`DataTamer2::Snapshot copy =
+*snapshot;`) and hand the copy to your own thread: a `SnapshotRef` kept after
+`onSnapshot()` returns uses up the pool of every sink. Override `onStop()` and `onStart()` if
 the sink has files to close and reopen.
 
 Keep control calls out of the callbacks: a call that would wait for the sink's own worker
@@ -579,8 +583,8 @@ Check what `takeSnapshot()` or `tryTakeSnapshot()` returns:
 
 | Result | Cause | Fix |
 |---|---|---|
-| `pool_exhausted` | A slow sink holds every slot of the pool. | Raise `setPoolCapacity()`, or make the sink faster. |
-| `partial`, `rejected` | Some or all sinks are stopped. | `start()` the worker, or detach it. |
+| `pool_exhausted` | Every sink has fallen behind by the whole pool capacity. | Raise `setPoolCapacity()`, or make the sinks faster. |
+| `partial`, `rejected` | Some sinks (`partial`) or all of them (`rejected`) did not take it: stopped, or fallen behind by the whole pool capacity. `stats().dropped_by_sink` tells which. | `start()` or detach a stopped worker; for a slow sink, as above. |
 | `no_sinks` | No sink is attached. | Attach one. |
 | `oversize` | A vector outgrew the slot (`tryTakeSnapshot()` only). | Raise `setPayloadCapacity()`. |
 | `blocked` | A writer or another snapshot held the write mutex too long (`tryTakeSnapshot()`), or the calling thread holds it itself (both). | Publish the value with `createPublishedValue()`, which takes no mutex; otherwise shorten `scopedWrite()` scopes and release guards before a snapshot. |

@@ -56,7 +56,8 @@ set(DATATAMER_TEST_SOURCES
     worker_lifecycle_tests.cpp
     announcement_tests.cpp
     rt_syscall_tests.cpp
-    multi_producer_tests.cpp)
+    multi_producer_tests.cpp
+    snapshot_delivery_tests.cpp)
 if(DATA_TAMER_ARROW)
     list(APPEND DATATAMER_TEST_SOURCES arrow_ipc_sink_tests.cpp)
 endif()
@@ -322,6 +323,7 @@ foreach(case POOL_TRY_ACQUIRE POOL_ADOPT TO_STR TO_YAML RENDER_SCHEMA REQUEST_DU
     string(TOLOWER ${case} case_name)
     data_tamer_compile_fail_test(${case_name}_result_is_nodiscard
         library_nodiscard.cpp DT_IGNORE_${case}
+        OPTIONS -I${PROJECT_SOURCE_DIR}/src
         REGEX "${DATA_TAMER_NODISCARD_REGEX}")
 endforeach()
 foreach(case BUILD_SCHEMA_FROM_TEXT BUILD_SCHEMA_FROM_YAML TO_TEXT GET_BIT

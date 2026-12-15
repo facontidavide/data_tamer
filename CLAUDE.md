@@ -44,7 +44,7 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     (`ToSnapshotView()` of a Snapshot for the parser), `mcap_reader.hpp`
     (`ForEachSnapshot()`, `ForEachValue()`: header-only MCAP file reading),
     `contrib/SerializeMe.hpp`
-    (TypeDefinitionTrait, serialization), `details/` (pool, `WriteTransaction` and the
+    (TypeDefinitionTrait, serialization), `details/` (`WriteTransaction` and the
     guards in `locked_reference.hpp`, `abi.hpp`: public because inline code uses them),
     `sinks/`.
   - `include/data_tamer_v2/data_tamer_parser.hpp`: standalone C++ decoder, no
@@ -54,6 +54,7 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     `DATA_TAMER_ARROW`; tests in `tests/arrow_ipc_sink_tests.cpp`, example
     `examples/arrow_ipc.cpp`).
     Library-private headers: `shared_state.hpp` (ChannelSharedState, AtomicWordTable),
+    `snapshot_pool.hpp` (SnapshotPool, PoolSlot: consumers see them as incomplete types),
     `write_mutex.hpp`, `spin_pause.hpp`, `waiter_count.hpp`, `realtime_sanitizer.hpp`
     (`details::AllowedRealTimeCall`). Not installed; tests and benchmarks have `src/` on
     their include path.
@@ -345,8 +346,17 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   that a TypeDefinition type and a `registerCustomValue()` serializer would share: a
   TypeDefinition registration passes the serializer that `TypesRegistry::find()`
   returns for the name. `registration_fault_tests.cpp` fails each
-  allocation in turn (`AllocCounter::FailNth`). `poolExhausted()` relies on the pool being created before
-  `logging_started` and never replaced.
+  allocation in turn (`AllocCounter::FailNth`).
+- No sink can cost another a snapshot. `setPoolCapacity()` is the length of each sink's
+  queue, and `Pimpl::slotsForSinks()` gives the pool the slots for all of them full at
+  once, the snapshot inside each `onSnapshot()` included: a change that lets a sink hold
+  more must count it there. `Pimpl::provideQueue()` grows the pool
+  (`SnapshotPool::reserve()`, control path) before a queue is published, the backlog of
+  detached queues included. A snapshot checks every queue first (`SinkWorker::isFull()`)
+  and serializes nothing when none has room. The free slots are a lock-free stack with one
+  consumer, the thread that holds the write mutex: never call `tryAcquire()` without it.
+  The pool is created before `logging_started` and never replaced. Acceptance tests:
+  `tests/snapshot_delivery_tests.cpp`.
 - A change to the schema text, the payload encoding, the schema hash or the MCAP and ROS
   message layout is a format revision. Update `docs/wire_format.md`, regenerate the
   vectors, update `python/data_tamer_parser.py` (the reference walker, then the compiled
@@ -547,7 +557,8 @@ event carries no labels.
   `DATATAMER_TEST_SOURCES` (`tests/CMakeLists.txt`). Helpers live in
   `tests/test_sinks.hpp` (`Attached<T>`, `channelWith`, `acceptedUntilExhausted`) and
   `tests/mcap_test_utils.hpp` (`tempPath`, `ScratchDir`, `countMessages`,
-  `summaryMessageCount`, `logTimes`). Wait for delivery with `SinkWorker::drain()` or
+  `summaryMessageCount`, `logTimes`); `tests/delivery_checks.hpp` (`CollectingSink`,
+  `problemsOf`) tells what a sink lost, repeated, reordered or mixed up. Wait for delivery with `SinkWorker::drain()` or
   `Delivery::Manual`, never with sleeps. A test that could hang runs in a death-test
   child with a watchdog (`tests/hang_watchdog.hpp`); `tests/observed_thread.hpp` waits
   until a thread blocks and `tests/gate.hpp` parks one. Out-of-bounds tests read from
