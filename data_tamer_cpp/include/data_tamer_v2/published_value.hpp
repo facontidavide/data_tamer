@@ -22,11 +22,6 @@ namespace details
 /// block, allocate or throw. The signature is part of the 2.x ABI: consumers compile
 /// the function, the library calls it.
 using ValueSourceFn = const void* (*)(void* source) noexcept;
-
-/// Size and alignment of the cache line that separates the writer's buffer from the
-/// snapshot's. A constant, not std::hardware_destructive_interference_size, so that the
-/// layout of PublishedValue does not depend on compiler flags.
-inline constexpr std::size_t kPublishedValueCacheLine = 64;
 }  // namespace details
 
 /**
@@ -75,9 +70,10 @@ public:
   /**
    * @brief Copies `value` into the writer's buffer and publishes it: the next snapshot
    * records it. Wait-free: the copy and one atomic exchange. It allocates only if the
-   * copy assignment of T does (a std::vector that outgrows the buffer's capacity; each
-   * of the three buffers grows on its own, so reserve in the initial value). Does not
-   * re-enable a value disabled with setEnabled(false). Clang infers
+   * copy assignment of T does: a std::vector longer than the buffer's capacity. The three
+   * buffers are copies of the initial value, whose capacity is its size: give it as many
+   * elements as the largest value you will publish. Does not re-enable a value disabled
+   * with setEnabled(false). Clang infers
    * [[clang::nonblocking]] when the copy assignment of T is.
    */
   void set(const T& value) noexcept(std::is_nothrow_copy_assignable_v<T>);
@@ -104,10 +100,9 @@ private:
                 "PublishedValue<T> keeps three copies of T: it must be copyable");
 
   // A buffer of its own cache lines: the writer and the snapshot work on different
-  // buffers at the same time.
-  struct alignas(alignof(T) > details::kPublishedValueCacheLine ?
-                     alignof(T) :
-                     details::kPublishedValueCacheLine) Buffer
+  // buffers at the same time. 64, not std::hardware_destructive_interference_size, so
+  // that the layout does not depend on compiler flags.
+  struct alignas(alignof(T) > 64 ? alignof(T) : 64) Buffer
   {
     explicit Buffer(const T& initial) : value(initial) {}
     T value;
@@ -141,9 +136,9 @@ private:
 
   Buffer buffers_[3];
   // The buffer neither side holds, and whether it is newer than the snapshot's.
-  alignas(details::kPublishedValueCacheLine) std::atomic<uint8_t> middle_{ 1 };
+  alignas(64) std::atomic<uint8_t> middle_{ 1 };
   uint8_t front_ = 0;  // the snapshot's buffer; under the channel's write mutex
-  alignas(details::kPublishedValueCacheLine) uint8_t back_ = 2;  // the writer's buffer
+  alignas(64) uint8_t back_ = 2;  // the writer's buffer
   RegistrationID id_;
   std::shared_ptr<ChannelSharedState> state_;
   std::weak_ptr<LogChannel> channel_;  // destructor only

@@ -230,7 +230,6 @@ DT_ABI_REQUIRE(
 DT_ABI_REQUIRE(
     (std::is_same_v<ValuePtr::SizeFn, size_t (*)(const void*, const CustomSerializer*)>));
 DT_ABI_REQUIRE((std::is_same_v<details::ValueSourceFn, const void* (*)(void*) noexcept>));
-DT_ABI_REQUIRE(details::kPublishedValueCacheLine == 64);
 
 TEST(ABI, LayoutPinsApplyToThisPlatform)
 {

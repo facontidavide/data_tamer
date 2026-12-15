@@ -360,11 +360,8 @@ threads must follow these rules:
 - A scalar `LoggedValue<T>` (`LoggedValue<T>::kAtomic`: arithmetic, `bool`, `char` or
   enum, at most 8 bytes, lock-free atomic) stores a `std::atomic<T>`: `set()` and `get()`
   are wait-free relaxed operations.
-- A `PublishedValue<T>` (a struct, an array, a vector, a text) keeps three copies of
-  `T`. `set()` fills the writer's copy and swaps it in with one atomic exchange; a
-  snapshot swaps the newest one out. Neither side locks or waits, so the writer can
-  never make `tryTakeSnapshot()` return `blocked`. See
-  [PublishedValue](#publishedvalue-writes-that-never-block-a-snapshot) below.
+- A `PublishedValue<T>` (a struct, an array, a vector, a text) takes no lock on either
+  side: see [PublishedValue](#publishedvalue-writes-that-never-block-a-snapshot).
 - A non-scalar `LoggedValue<T>` (a struct, a vector) takes the channel's write mutex in
   `set()` and `get()`. `getMutablePtr()` and `getConstPtr()` return guards that hold the
   mutex while they live. All of these nest inside a `scopedWrite()` on the same thread.
@@ -417,9 +414,10 @@ target->set({ 3.0, 4.0, 0.5 });
 - A snapshot records the last value published before it ran, complete, and the same
   value again while nothing new was published.
 - `set(const T&)` copies into the writer's buffer and publishes it: wait-free, and
-  allocation-free unless the copy assignment of `T` allocates (a `std::vector` that
-  outgrows the buffer: each of the three buffers has its own capacity, so reserve in
-  the initial value).
+  allocation-free unless the copy assignment of `T` allocates (a `std::vector` longer
+  than the buffer's capacity). The three buffers are copies of the initial value, and a
+  copy's capacity is its size, not the original's capacity: give the initial value as
+  many elements as the largest value you will publish.
 - `publish(writer)` calls `writer(T&)` on the writer's buffer and then publishes it, to
   fill a vector in place. The buffer holds an older value, not the last one published:
   assign all of it. If `writer` throws, nothing is published.

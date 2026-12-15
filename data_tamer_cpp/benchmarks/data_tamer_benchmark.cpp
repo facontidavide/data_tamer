@@ -170,21 +170,25 @@ static void trySnapshotWithArrayWriter(benchmark::State& state, ArrayWriter kind
   channel->startLogging();
 
   std::atomic_bool run{ true };
-  std::thread writer([&] {
-    Array values{};
-    while(run && kind != ArrayWriter::none)
-    {
-      values.fill(values[0] + 1.0);
-      if(published)
+  std::thread writer;
+  if(kind != ArrayWriter::none)
+  {
+    writer = std::thread([&] {
+      Array values{};
+      while(run)
       {
-        published->set(values);
+        values.fill(values[0] + 1.0);
+        if(published)
+        {
+          published->set(values);
+        }
+        else
+        {
+          logged->set(values);
+        }
       }
-      else
-      {
-        logged->set(values);
-      }
-    }
-  });
+    });
+  }
 
   uint64_t blocked = 0;
   for(auto _ : state)
@@ -192,7 +196,10 @@ static void trySnapshotWithArrayWriter(benchmark::State& state, ArrayWriter kind
     blocked += channel->tryTakeSnapshot() == SnapshotResult::blocked;
   }
   run = false;
-  writer.join();
+  if(writer.joinable())
+  {
+    writer.join();
+  }
   state.counters["blocked/op"] = double(blocked) / double(state.iterations());
 }
 

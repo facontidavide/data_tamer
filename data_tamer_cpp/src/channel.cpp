@@ -156,8 +156,10 @@ struct LogChannel::Pimpl
   std::atomic<uint64_t> write_lock_contended{ 0 };
   std::atomic<uint64_t> write_lock_wait_max_ns{ 0 };
   ActiveMask active_mask;  // write mutex held; independent of retained slots
-  // A series had a source at some time: snapshots look for them. Write mutex held.
-  bool has_sources = false;
+  // The series given a source by setValueSource(), once each (a series is never
+  // erased, and unregister() only clears its source). Write mutex held. Every
+  // registration reserves room for one more, so setValueSource() allocates nothing.
+  std::vector<uint32_t> sources;
   size_t payload_capacity = 0;
   size_t pool_capacity = 0;  // 0: SnapshotPool::defaultCapacity() at startLogging()
   std::atomic<uint64_t> payload_reallocations{ 0 };
@@ -220,7 +222,7 @@ struct LogChannel::Pimpl
   // snapshot reads any more without the write mutex.
   void acquireSources()
   {
-    for(size_t i = 0; i < series.size(); ++i)
+    for(const uint32_t i : sources)
     {
       if(GetBit(active_mask, i) && series[i].acquire)
       {
@@ -493,6 +495,7 @@ RegistrationID LogChannel::registerValueWithTypes(const std::string& name,
     instance.name = name;
     instance.holder = std::move(value_ptr);
     _p->series.reserve(_p->series.size() + 1);
+    _p->sources.reserve(_p->series.size() + 1);  // see setValueSource()
     _p->schema.fields.reserve(_p->schema.fields.size() + 1);
     std::vector<decltype(_p->schema.custom_types)::iterator> added_types;
     added_types.reserve(types.size());
@@ -666,7 +669,7 @@ void LogChannel::setValueSource(const RegistrationID& id, details::ValueSourceFn
   auto& instance = _p->series[id.index_];
   instance.acquire = acquire;
   instance.source = source;
-  _p->has_sources = true;
+  _p->sources.push_back(id.index_);  // within the capacity registration reserved
 }
 
 bool LogChannel::addDataSink(std::shared_ptr<SinkWorker> sink)
@@ -1312,10 +1315,7 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
   // active bit acquires registration's initialized holder through its SC flag
   // load; see refreshMaskIfDirty() for the ordering argument.
   _p->refreshMaskIfDirty();
-  if(_p->has_sources)
-  {
-    _p->acquireSources();
-  }
+  _p->acquireSources();
   // The serializers, called to size and to serialize, are the only code on the real-time
   // path that can throw: user code, or SerializeMe when a container changed size outside
   // scopedWrite(). tryTakeSnapshot() is noexcept: it counts the exception and returns

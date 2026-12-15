@@ -266,10 +266,11 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   `SinkWorker::tryPush` and its per-channel queue, filled by one producer at a time
   under the channel's write mutex, and the `ValueSourceFn` of each PublishedValue),
   scalar `LoggedValue::set()`/`get()`, `PublishedValue::set()`/`publish()` (as far as
-  the copy of `T` and the user's writer are), `trySetEnabled()`, `accepted()` and `MCAPRingSink::requestDump()`. Tests assert it
-  with `AllocCounter::Scope` (`tests/alloc_counter.hpp`): add one when you touch these
-  paths. Before logging started, `tryTakeSnapshot()` without a sink reads the atomic
-  `sink_count` and returns `no_sinks`, real-time as well; with a sink, its first call
+  the copy of `T` and the user's writer are), `trySetEnabled()`, `accepted()` and
+  `MCAPRingSink::requestDump()`. Tests assert it with `AllocCounter::Scope`
+  (`tests/alloc_counter.hpp`): add one when you touch these paths. Before logging
+  started, `tryTakeSnapshot()` without a sink reads the atomic `sink_count` and returns
+  `no_sinks`, real-time as well; with a sink, its first call
   runs `startLogging()` (a throw returns `start_failed`) and is not real-time, like
   `takeSnapshot()`: `details::notifyBlockingCall()` reports it to RTSan.
   `takeSnapshot()` may block and grow a slot; keep the two variants distinct. Nothing is
@@ -298,8 +299,8 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   `[[clang::nonblocking]]` on Clang 20 or later) on the declaration and the out-of-line
   definition (`tryTakeSnapshot()` catches what a serializer throws). Clang infers the
   attribute for the scalar `LoggedValue::set()`/`get()` and for `PublishedValue::set()`
-  of a `T` whose copy assignment is non-blocking. A new real-time function gets the macro, a call in
-  `tests/compile_fail/nonblocking_caller.cpp` and one in `cycle()` of
+  of a `T` whose copy assignment is non-blocking. A new real-time function gets the
+  macro, a call in `tests/compile_fail/nonblocking_caller.cpp` and one in `cycle()` of
   `tests/rtsan_tests.cpp`. The futex calls the bullet above allows run inside
   `details::AllowedRealTimeCall` (`src/realtime_sanitizer.hpp`), and nothing else does.
 - `onSchema()`/`onSnapshot()`/`onStop()`/`onStart()` are serialized by the SinkWorker,
@@ -326,21 +327,17 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   per process, also with consumers built with `-fvisibility=hidden`;
   `tests/visibility_tests.cpp` checks it in shared builds.
 - A `PublishedValue<T>` never takes the write mutex on its writer side, and its
-  snapshot side never waits: that is its whole purpose, keep it so. It holds three
-  `T`, each in a buffer of its own cache lines. The writer fills `buffers_[back_]` and
-  exchanges `back_` with `middle_` (setting `kFresh`); a snapshot, under the write mutex
-  and after the mask refresh, calls the value's `ValueSourceFn`
-  (`PublishedValue::acquire`, compiled into the consumer), which exchanges `front_`
-  with `middle_` if it is fresh and returns the buffer to serialize, and
-  `Pimpl::acquireSources()` points the series' `ValuePtr` at it (`ValuePtr::rebind()`).
-  One writer thread at a time; snapshots take turns on the write mutex.
-  `createPublishedValue()` registers the snapshot's buffer with `registerValue()` and
-  then calls `setValueSource()`, which allocates nothing (so a failed creation leaves
-  the channel unchanged) and takes the write mutex; `unregister()` clears the source.
-  `acquireSources()` tests the active mask before it reads a series' source, like every
-  read of a holder. The layout of `PublishedValue`, `ValueSourceFn` and the exchange
-  protocol are compiled into consumers: frozen once released (see "Versioning and ABI
-  policy").
+  snapshot side never waits: that is its whole purpose, keep it so (the exchange is
+  described in `published_value.hpp`). Under the write mutex, after the mask refresh,
+  `Pimpl::acquireSources()` calls the `ValueSourceFn` of each enabled series listed in
+  `Pimpl::sources` and points its `ValuePtr` at the buffer returned
+  (`ValuePtr::rebind()`, private to LogChannel); it tests the active mask before it
+  reads a source, like every read of a holder. `createPublishedValue()` calls
+  `registerValue()`, then `setValueSource()`, which allocates nothing (every
+  registration reserves room in `sources`), so a failed creation leaves the channel
+  unchanged; `unregister()` clears the source. The layout of `PublishedValue`,
+  `ValueSourceFn` and the buffer exchange are compiled into consumers: frozen once
+  released (see "Versioning and ABI policy").
 - A registration changes the channel in one step, in `registerValueWithTypes()`:
   everything that can throw runs first and `addSeries()` is the last change; the
   templates only collect custom types (`discoverTypes()`, which also checks that a
@@ -510,9 +507,10 @@ restricted to the installed headers (`--drop-private-types`; the Pimpl structs a
 private). A second comparison covers what consumers compile into their own binaries:
 `tools/abi_probe.cpp` derives from `DataSink` and `CustomSerializer`, calls the inline
 `stats()` functions and instantiates the `registerValue`, `LoggedValue`,
-`PublishedValue` and guard templates, so that vtables and inline layouts that the library never defines are in the
-debug info (keep it to the stable API). The check fails when an exported function or
-variable is removed or changed (a vtable, a by-value struct that grew) unless the SONAME
+`PublishedValue` and guard templates, so that vtables and inline layouts that the
+library never defines are in the debug info (keep it to the stable API). The check
+fails when an exported function or variable is removed or changed (a vtable, a by-value
+struct that grew) unless the SONAME
 differs; added ones pass. The baseline is the highest release tag of the same major
 version, or, while there is none (before 2.0.0), the merge base with the base branch
 (the previous commit on a push to `main`). Locally:

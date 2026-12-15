@@ -1,4 +1,5 @@
 #include "data_tamer_v2/channel.hpp"
+#include "data_tamer_v2/contrib/SerializeMe.hpp"
 #include "data_tamer_v2/sinks/dummy_sink.hpp"
 
 #include "alloc_counter.hpp"
@@ -10,7 +11,6 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -46,15 +46,20 @@ State stateOf(uint64_t counter)
   return { counter, 2 * counter, 3 * counter };
 }
 
-/// The State at `offset` of a payload.
-State decode(const PayloadVector& payload, size_t offset = 0)
+/// Reads the next T of `in`, or throws if it is too short.
+template <typename T>
+T next(SerializeMe::SpanBytesConst& in)
 {
-  State state;
-  EXPECT_GE(payload.size(), offset + 3 * sizeof(uint64_t));
-  std::memcpy(&state.counter, payload.data() + offset, sizeof(uint64_t));
-  std::memcpy(&state.twice, payload.data() + offset + 8, sizeof(uint64_t));
-  std::memcpy(&state.thrice, payload.data() + offset + 16, sizeof(uint64_t));
-  return state;
+  T value{};
+  SerializeMe::DeserializeFromBuffer(in, value);
+  return value;
+}
+
+/// The State at the front of a payload.
+State decode(const PayloadVector& payload)
+{
+  SerializeMe::SpanBytesConst in(payload);
+  return next<State>(in);
 }
 
 bool consistent(const State& state)
@@ -64,6 +69,7 @@ bool consistent(const State& state)
 }  // namespace PublishedTest
 
 using PublishedTest::decode;
+using PublishedTest::next;
 using PublishedTest::State;
 using PublishedTest::stateOf;
 
@@ -73,8 +79,6 @@ TEST(PublishedValue, IsNotMovableOrCopyable)
   static_assert(!std::is_copy_assignable_v<PublishedValue<State>>);
   static_assert(!std::is_move_constructible_v<PublishedValue<State>>);
   static_assert(!std::is_move_assignable_v<PublishedValue<State>>);
-  // The writer's buffer and the snapshot's are on different cache lines.
-  static_assert(alignof(PublishedValue<State>) == 64);
   static_assert(noexcept(std::declval<PublishedValue<State>&>().set(State{})));
   static_assert(!noexcept(std::declval<PublishedValue<std::vector<double>>&>().set({})));
 }
@@ -118,9 +122,9 @@ TEST(PublishedValue, RecordsLikeARegisteredVariableOfTheSameType)
 
 TEST(PublishedValue, SetAndSnapshotDoNotAllocate)
 {
-  auto channel = LogChannel::create("chan");
-  auto sink = DataTamerTest::manual<DummySink>();
-  channel->addDataSink(sink);
+  Recording rec;
+  auto& channel = rec.channel;
+  auto& sink = rec.sink;
   auto value = channel->createPublishedValue<State>("state");
   auto pair = channel->createPublishedValue<std::array<double, 2>>("pair");
   channel->startLogging();
@@ -160,12 +164,9 @@ TEST(PublishedValue, PublishFillsAVectorInPlaceWithoutAllocating)
     ASSERT_EQ(scope.allocations(), 0u);
   }
   const auto payload = rec.payload();
-  ASSERT_EQ(payload.size(), sizeof(uint32_t) + 6 * sizeof(uint32_t));
-  uint32_t count = 0, last = 0;
-  std::memcpy(&count, payload.data(), sizeof(count));
-  std::memcpy(&last, payload.data() + payload.size() - sizeof(last), sizeof(last));
-  ASSERT_EQ(count, 6u);
-  ASSERT_EQ(last, 6u);
+  SerializeMe::SpanBytesConst in(payload);
+  ASSERT_EQ(next<std::vector<uint32_t>>(in), std::vector<uint32_t>(6, 6));
+  ASSERT_EQ(in.size(), 0u);
 }
 
 TEST(PublishedValue, AWriterThatThrowsPublishesNothing)
@@ -193,20 +194,19 @@ TEST(PublishedValue, RecordsTextsAndArrays)
   text->set("moving");
   array->set({ 1.0f, 2.0f, 3.0f });
   const auto payload = rec.payload();
-  ASSERT_EQ(payload.size(), sizeof(uint32_t) + 6 + 3 * sizeof(float));
-  ASSERT_EQ(std::string(reinterpret_cast<const char*>(payload.data()) + 4, 6), "moving");
-  float third = 0;
-  std::memcpy(&third, payload.data() + payload.size() - sizeof(float), sizeof(float));
-  ASSERT_EQ(third, 3.0f);
+  SerializeMe::SpanBytesConst in(payload);
+  ASSERT_EQ(next<std::string>(in), "moving");
+  ASSERT_EQ((next<std::array<float, 3>>(in)), (std::array<float, 3>{ 1.0f, 2.0f, 3.0f }));
+  ASSERT_EQ(in.size(), 0u);
 }
 
 // The reason PublishedValue exists: a writer stopped in the middle of a write (here
 // parked, in production preempted) holds nothing the snapshot needs.
 TEST(PublishedValue, AWriterStoppedInTheMiddleOfAWriteDoesNotBlockTheSnapshot)
 {
-  auto channel = LogChannel::create("chan");
-  auto sink = DataTamerTest::manual<DummySink>();
-  channel->addDataSink(sink);
+  Recording rec;
+  auto& channel = rec.channel;
+  auto& sink = rec.sink;
   auto value = channel->createPublishedValue<State>("state", stateOf(1));
   channel->startLogging();
 
@@ -219,13 +219,16 @@ TEST(PublishedValue, AWriterStoppedInTheMiddleOfAWriteDoesNotBlockTheSnapshot)
       state.thrice = 6;
     });
   });
-  ASSERT_TRUE(gate.waitEntered());
+  // EXPECT, not ASSERT, until the writer is released and joined: returning early
+  // would destroy a joinable thread.
+  EXPECT_TRUE(gate.waitEntered());
   for(int i = 0; i < 3; i++)
   {
-    ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
     sink.drain();
-    ASSERT_EQ(decode(sink->latestSnapshot().payload).counter, 1u);
-    ASSERT_TRUE(PublishedTest::consistent(decode(sink->latestSnapshot().payload)));
+    const auto state = decode(sink->latestSnapshot().payload);
+    EXPECT_EQ(state.counter, 1u);
+    EXPECT_TRUE(PublishedTest::consistent(state));
   }
   gate.release();
   writer.join();
@@ -237,9 +240,9 @@ TEST(PublishedValue, AWriterStoppedInTheMiddleOfAWriteDoesNotBlockTheSnapshot)
 
 TEST(PublishedValue, ABusyWriterNeverBlocksOrTearsASnapshot)
 {
-  auto channel = LogChannel::create("chan");
-  auto sink = DataTamerTest::manual<DummySink>();
-  channel->addDataSink(sink);
+  Recording rec;
+  auto& channel = rec.channel;
+  auto& sink = rec.sink;
   auto first = channel->createPublishedValue<State>("first");
   auto second = channel->createPublishedValue<State>("second");
   channel->startLogging();
@@ -266,8 +269,9 @@ TEST(PublishedValue, ABusyWriterNeverBlocksOrTearsASnapshot)
     not_ok += channel->tryTakeSnapshot() != SnapshotResult::ok;
     sink.drain();
     const auto payload = sink->latestSnapshot().payload;
-    const auto now_first = decode(payload, 0);
-    const auto now_second = decode(payload, 24);
+    SerializeMe::SpanBytesConst in(payload);
+    const auto now_first = next<State>(in);
+    const auto now_second = next<State>(in);
     torn += !PublishedTest::consistent(now_first);
     torn += !PublishedTest::consistent(now_second);
     went_back += now_first.counter < previous_first.counter;
@@ -288,7 +292,7 @@ TEST(PublishedValue, ABusyWriterNeverBlocksOrTearsASnapshot)
   first->set(stateOf(5));
   ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
   sink.drain();
-  ASSERT_EQ(decode(sink->latestSnapshot().payload, 0).counter, 5u);
+  ASSERT_EQ(decode(sink->latestSnapshot().payload).counter, 5u);
 }
 
 TEST(PublishedValue, ADisabledValueIsLeftOutAndKeepsWhatWasPublished)
