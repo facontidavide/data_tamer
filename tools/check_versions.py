@@ -5,7 +5,7 @@ Run from anywhere: python3 tools/check_versions.py. Exit status 0 when all
 agree, 1 otherwise. The version lives in:
 
 - data_tamer_cpp/CMakeLists.txt  project(... VERSION x.y.z): the shared library
-  VERSION and SOVERSION (= major) and DATA_TAMER_VERSION derive from it;
+  VERSION and DATA_TAMER_VERSION derive from it (SOVERSION is set by hand);
 - data_tamer_cpp/package.xml and data_tamer_msgs/package.xml  <version>;
 - data_tamer_cpp/conanfile.py  version = "x.y.z";
 - python/data_tamer_parser.py  __version__;

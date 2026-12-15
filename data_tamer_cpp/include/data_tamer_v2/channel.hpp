@@ -285,8 +285,8 @@ public:
   /**
    * @brief Serializes the enabled values and queues the snapshot on every sink.
    * Lock-free and real-time safe: once logging started, it never blocks, allocates or
-   * throws. There is no other variant (2.x had a blocking takeSnapshot() and this one
-   * as tryTakeSnapshot()).
+   * throws. There is no other variant (2.0 and 2.1 had a blocking takeSnapshot() and
+   * this one as tryTakeSnapshot()).
    *
    * Where it would have to wait or allocate, it captures nothing and says so:
    * `blocked` (another thread holds the write mutex past a spin of 2 microseconds:

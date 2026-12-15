@@ -1,22 +1,29 @@
-# Migrating from 2.x to 3.0
+# Migrating from 2.0 or 2.1 to 2.2
 
-3.0 has one call that takes a snapshot, `takeSnapshot()`, and it is the lock-free one:
-it never blocks, allocates or throws once logging started. The blocking variant of 2.x
-is gone, and `tryTakeSnapshot()` with it. The recorded data doesn't change: 2.x and 3.0
-write the same schemas and payloads, and every decoder reads both.
+2.2 has one call that takes a snapshot, `takeSnapshot()`, and it is the lock-free one:
+it never blocks, allocates or throws once logging started. The blocking variant of 2.0
+and 2.1 is gone, and `tryTakeSnapshot()` with it. The recorded data doesn't change:
+all 2.x releases write the same schemas and payloads, and every decoder reads them.
+
+This is a source and binary break in a minor release: read this section before you
+update, even though only the minor version changed.
 
 Coming from 1.x, follow [Migrating from 1.x to 2.0](#migrating-from-1x-to-20) below
 first, then this section.
 
-1. Rebuild every binary that links libdata_tamer: 3.0 is a new ABI
-   (`libdata_tamer.so.3`).
+1. Rebuild every binary that links libdata_tamer: 2.2 has a new ABI and the SONAME
+   `libdata_tamer.so.2.2` (under ROS 2 `libdata_tamer_v2.so.2.2`; it was `.so.2`). A
+   binary that is not rebuilt keeps asking for `.so.2`, and does not start without it.
+   Do not mix the two in one process: they share the namespace `DataTamer2`. The
+   namespace, `find_package(data_tamer 2)`, the include directory and the ROS 2 package
+   keep their names.
 2. Replace `tryTakeSnapshot()` with `takeSnapshot()`. Nothing else changes for these
    calls, except that the result is no longer `[[nodiscard]]`.
 3. Review every call that was already `takeSnapshot()`. It compiles unchanged, but
-   where 2.x waited, allocated or threw, 3.0 records nothing and returns a
+   where 2.1 waited, allocated or threw, 2.2 records nothing and returns a
    `SnapshotResult` that says why:
 
-   | Situation | 2.x `takeSnapshot()` | 3.0 `takeSnapshot()` | What to do |
+   | Situation | 2.1 `takeSnapshot()` | 2.2 `takeSnapshot()` | What to do |
    |---|---|---|---|
    | Another thread is inside `scopedWrite()`, a pointer guard, or the `set()`/`get()` of a non-scalar `LoggedValue` | waited for it | spins for 2 microseconds, then returns `blocked` | Publish the value with `createPublishedValue()` (below), or accept the lost sample and watch `stats().write_lock_contended` |
    | Another thread is taking a snapshot of the same channel | waited for it | the same: `blocked` | One channel per snapshot thread when none may be lost |
@@ -33,18 +40,18 @@ first, then this section.
    results.
 
 To stop losing snapshots to a writer thread altogether, move what it writes into a
-`PublishedValue` (new in 3.0): the writer swaps buffers with the snapshot instead of
+`PublishedValue` (new in 2.2): the writer swaps buffers with the snapshot instead of
 locking, so `takeSnapshot()` never returns `blocked` because of it.
 
 ```cpp
-// 2.x: the writer holds the write mutex, the snapshot waits or gives up
+// 2.1: the writer holds the write mutex, the snapshot waits or gives up
 {
   auto tx = channel->scopedWrite();
   position = p;
   velocity = v;
 }
 
-// 3.0: one struct, published whole; no lock on either side
+// 2.2: one struct, published whole; no lock on either side
 struct JointSample { double position = 0, velocity = 0; };  // with a TypeDefinition
 auto joint = channel->createPublishedValue<JointSample>("joint");
 joint->set({ p, v });
@@ -308,9 +315,9 @@ the schema to the sinks. The first `takeSnapshot()` calls it for you, so 1.x cod
 change. Call it yourself before the loop when the first iteration must be fast, or with
 `ROS2PublisherSink`, which publishes the schemas from `startLogging()`. 2.0 and 2.1
 also had `tryTakeSnapshot()` for real-time loops, which never blocks or allocates,
-except in its first call with a sink, which starts logging. Since 3.0 `takeSnapshot()`
+except in its first call with a sink, which starts logging. Since 2.2 `takeSnapshot()`
 itself behaves that way and `tryTakeSnapshot()` is gone (see
-[Migrating from 2.x to 3.0](#migrating-from-2x-to-30)): call `startLogging()` before the
+[Migrating from 2.0 or 2.1 to 2.2](#migrating-from-20-or-21-to-22)): call `startLogging()` before the
 loop when the first cycle must be real-time (see
 [Real-time use](USER_MANUAL.md#real-time-use)).
 
@@ -483,7 +490,7 @@ Python has a decoder now, `pip install "data-tamer-parser[mcap]"` (see
   `data_tamer_cpp::data_tamer` with `data_tamer_v2::data_tamer` (or use
   `find_package(data_tamer 2)` and `data_tamer::data_tamer`, which a ROS 2 install now
   provides too). The two install side by side in one prefix: the 2.x headers are in
-  `include/data_tamer_v2` (see step 2), the library is `libdata_tamer_v2.so.2`, and the
+  `include/data_tamer_v2` (see step 2), the library is `libdata_tamer_v2.so.2.2`, and the
   example runs as `ros2 run data_tamer_v2 ros2_publisher`. `data_tamer_msgs` keeps its
   name and messages. Port one package at a time: one process can load both, e.g. two
   plugins built against different majors, because they share no symbol. The library's
@@ -497,7 +504,8 @@ Python has a decoder now, `pip install "data-tamer-parser[mcap]"` (see
 - As a subproject (`add_subdirectory()`, FetchContent) data_tamer installs nothing and
   builds no ROS 2 sink, tests or examples by default (`DATA_TAMER_INSTALL`,
   `DATA_TAMER_BUILD_ROS`, ...). Under ROS 2, `-DBUILD_TESTING=OFF` builds no test.
-- Without ROS, the shared library's SONAME is `libdata_tamer.so.2`. In 1.x it was the bare
+- Without ROS, the shared library's SONAME is `libdata_tamer.so.2.2`
+  (`libdata_tamer.so.2` in 2.0 and 2.1). In 1.x it was the bare
   `libdata_tamer.so`, which the 2.0 install still provides as a symlink, so a 1.x binary
   that is not rebuilt loads the 2.0 library and fails on missing symbols.
 - `find_package(data_tamer 2 REQUIRED)` accepts any 2.x. Outside ROS 2, MCAP is 2.1.3
@@ -511,5 +519,6 @@ Python has a decoder now, `pip install "data-tamer-parser[mcap]"` (see
 - Under ROS 2, data_tamer links `mcap_vendor` publicly: the target gives a program the
   MCAP headers and `libmcap`. `ros2_publisher_sink.hpp` no longer includes the
   `data_tamer_msgs` headers: include the ones you use.
-- From 2.0 on, a program built against any 2.x release runs with any later 2.x library.
+- A program built against 2.2 runs with any later 2.x library. One built against 2.0 or
+  2.1 must be rebuilt for 2.2.
   `ROS2PublisherSink` is the exception: its ABI also follows the rclcpp release.

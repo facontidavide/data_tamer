@@ -16,8 +16,7 @@ behaviour, API, defaults, options, build steps or the wire format updates, in th
 - README.md;
 - docs/USER_MANUAL.md;
 - docs/llm_user_manual.md;
-- docs/MIGRATION.md, while 2.0 is unreleased: every source break and silent behaviour
-  change since 1.0.4;
+- docs/MIGRATION.md: every source break and silent behaviour change since 1.0.4;
 - docs/wire_format.md, together with the golden vectors and every decoder;
 - code comments and doc comments in the public headers;
 - this CLAUDE.md.
@@ -101,7 +100,7 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     snapshots/header stamps and inspectable batches; `src/index.ts` registers
     them. `test/` checks golden bytes with fake MessageEvents, without the app.
 - `docs/`: `USER_MANUAL.md` (for people), `llm_user_manual.md` (for coding agents),
-  `MIGRATION.md` (1.x to 2.0), `wire_format.md` and its golden vectors in
+  `MIGRATION.md` (2.0 or 2.1 to 2.2, and 1.x to 2.0), `wire_format.md` and its golden vectors in
   `wire_format/vectors/` (`v4/`: a 1.0.4 recording).
 - `tools/`: `check_versions.py` (every version number agrees), `abi_check.sh` (the
   libabigail comparison) and `abi_probe.cpp` (the consumer side of that comparison),
@@ -216,7 +215,7 @@ repository root:
 cd data_tamer_foxglove/extension
 npm ci                        # offline: add --offline --no-audit --no-fund (cached packages)
 npm test                      # type-check/compile to .test-dist, then node --test
-npm run package               # production build + data_tamer.data-tamer-foxglove-2.0.0.foxe
+npm run package               # production build + data_tamer.data-tamer-foxglove-2.2.0.foxe
 npm run local-install         # optional desktop install on a development machine
 ```
 
@@ -255,7 +254,7 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   `sink_count` and returns `no_sinks`, real-time as well; with a sink, its first call
   runs `startLogging()` (a throw returns `start_failed`) and is not real-time:
   `details::notifyBlockingCall()` reports it to RTSan.
-  `takeSnapshot()` is the only snapshot call (2.x had a blocking one under this name
+  `takeSnapshot()` is the only snapshot call (2.0 and 2.1 had a blocking one under this name
   and this one as `tryTakeSnapshot()`): it never waits for the write mutex past the
   spin (`blocked`), never grows a slot (`oversize`) and never throws. Do not add a
   blocking or growing path back. Nothing is
@@ -389,11 +388,11 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
 ## Versioning and ABI policy
 
 One version number covers the C++ library, the ROS packages, Python and TypeScript
-decoders and Foxglove extension (2.0.0 until the 2.0.0 tag). It lives in:
+decoders and Foxglove extension (2.2.0 until the 2.2.0 tag). It lives in:
 
 - `data_tamer_cpp/CMakeLists.txt`, `project(... VERSION x.y.z)`. The shared library gets
-  `VERSION x.y.z` and `SOVERSION x` (the major), so it installs as
-  `libdata_tamer.so.x.y.z` with the symlinks `libdata_tamer.so.x` (the SONAME) and
+  `VERSION x.y.z` and the `SOVERSION` written next to it (2.2), so it installs as
+  `libdata_tamer.so.x.y.z` with the symlinks `libdata_tamer.so.2.2` (the SONAME) and
   `libdata_tamer.so` (under ROS `libdata_tamer_v2.so.x.y.z`, `OUTPUT_NAME`). The compile
   definition `DATA_TAMER_VERSION` and the CMake package version files (`data_tamer`,
   `SameMajorVersion`, also the ROS shim in `share/data_tamer/cmake`) derive from it;
@@ -401,7 +400,7 @@ decoders and Foxglove extension (2.0.0 until the 2.0.0 tag). It lives in:
 - `data_tamer_cpp/conanfile.py`, `version`;
 - `python/data_tamer_parser.py`, `__version__`;
 - `data_tamer_foxglove/package.json`, `version` (keep `package-lock.json` consistent);
-- `data_tamer_foxglove/extension/package.json`, `version` (2.0.0; keep its lockfile consistent);
+- `data_tamer_foxglove/extension/package.json`, `version` (keep its lockfile consistent);
 - `data_tamer_cpp/CHANGELOG.rst` and `data_tamer_msgs/CHANGELOG.rst`: the head section
   of both is "Unreleased" until the release commit renames it to `x.y.z (date)` (bloom
   makes each package's `debian/changelog` from its own; "* No changes" when empty).
@@ -412,8 +411,8 @@ Change them together.
 To cut a release:
 
 1. In one commit on `main`, rename the head section "Unreleased" of both CHANGELOGs to
-   `x.y.z (date)` and set the version in every file above (a first 2.0.0 release keeps
-   them, since the tree already says 2.0.0). `python3 tools/check_versions.py` must pass.
+   `x.y.z (date)` and set the version in every file above (the 2.2.0 release keeps
+   them, since the tree already says 2.2.0). `python3 tools/check_versions.py` must pass.
 2. Tag that commit `x.y.z` (no `v` prefix) and push the tag.
 
 The tag starts two workflows: `python.yml` publishes the Python package to PyPI, and
@@ -424,9 +423,13 @@ as its notes (`tools/release_notes.py --version x.y.z` prints it locally). Runni
 checks, notes and extension tests/packaging, no release. Releases include the
 Foxglove `.foxe` archive.
 
-The SOVERSION is the ABI generation. Within one major version a newer
-`libdata_tamer.so` must keep working with consumers built against any older header of
-that major. That is frozen inside 2.x:
+The SOVERSION is the ABI generation. It is 2.2, not the major version: 2.2.0 removed
+`tryTakeSnapshot()` and two exported getters and changed what `takeSnapshot()` does, and
+the maintainer chose to release that as a minor version. The new SONAME
+(`libdata_tamer.so.2.2`, it was `.so.2`) keeps binaries built against 2.0 and 2.1 from
+loading a library that lacks their symbols. This is a one-time exception. It stays 2.2
+in later 2.x releases: a newer `libdata_tamer.so` must keep working with consumers built
+against any older header since 2.2.0. That is frozen from the 2.2.0 tag on:
 
 - the exported symbols (name, signature, mangling), including the private back-end
   functions that inline templates call (`LogChannel::registerValueImpl`,
@@ -477,12 +480,12 @@ changes no symbol (Itanium mangling has neither; `nm -D` is identical); removing
 attribute is a source break for callers built with `-Wfunction-effects -Werror`.
 
 Changing anything frozen is a break: bump the major version in all the files above
-(so `SOVERSION` changes), rename the namespaces (`DataTamer2` to `DataTamer3`, the inline
+and `SOVERSION` in `CMakeLists.txt`, rename the namespaces (`DataTamer2` to `DataTamer3`, the inline
 `v2` to `v3`) and record it in the CHANGELOG. Put new state behind a Pimpl
 instead of growing a pinned layout. Options structs passed by value are not size-tagged,
 so adding a field to one is a break too.
 
-Before the first 2.0.0 tag, a layout change to a pinned struct or class is allowed in
+Before the 2.2.0 tag, a layout change to a pinned struct or class is allowed in
 the PR that owns it, with the pins in `abi_tests.cpp` updated in the same commit. The
 vtables of `DataSink` and `CustomSerializer` and the inline `Stats` rule (see
 Invariants) are frozen already. Do not change the library's default symbol visibility
@@ -500,13 +503,15 @@ private). A second comparison covers what consumers compile into their own binar
 debug info (keep it to the stable API). The check fails when an exported function or
 variable is removed or changed (a vtable, a by-value struct that grew) unless the SONAME
 differs; added ones pass. The baseline is the highest release tag of the same major
-version, or, while there is none (before 2.0.0), the merge base with the base branch
-(the previous commit on a push to `main`). Locally:
+version, or, while there is none, the merge base with the base branch
+(the previous commit on a push to `main`). Until 2.2.0 is tagged the baseline is 2.1.0,
+whose SONAME differs, so the check reports every break and accepts it: read its report.
+Locally:
 
 ```bash
 sudo apt install abigail-tools libzstd-dev liblz4-dev     # abidiff
 tools/abi_check.sh                         # automatic baseline, as in CI
-tools/abi_check.sh --baseline-ref 2.0.0    # any tag, branch or commit
+tools/abi_check.sh --baseline-ref 2.2.0    # any tag, branch or commit
 tools/abi_check.sh --baseline-dir /path/to/exported/tree
 ```
 
@@ -518,10 +523,9 @@ that the library exports are not API. Changes of the `std::` and `__gnu_cxx::` c
 `tools/abi_suppressions.ini`. A change to `tools/abi_probe.cpp` that uses new
 API still gets its consumer-side comparison, with the baseline's own probe. The ROS 2
 sink is not covered: its ABI also follows the rclcpp release, and its pins are in
-`abi_tests.cpp`. Before 2.0.0, a layout change that the PR owns is accepted with
-`--allow-break` locally and the `abi-break` label on the pull request (never for the
-frozen vtables); once a 2.x tag exists the label no longer works and only a major
-version bump passes. The check also runs on pushes to `main`, against the previous
+`abi_tests.cpp`. `--allow-break` and the `abi-break` label on the pull request accept a break only
+while the major version has no release tag, so not in 2.x: there only a new SONAME
+passes. The check also runs on pushes to `main`, against the previous
 commit; there it reads the label from the pull request that made the commit, since a push
 event carries no labels.
 

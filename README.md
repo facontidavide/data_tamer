@@ -158,7 +158,7 @@ The same directory also contains the throughput and ROS 2 demos.
   troubleshooting and FAQ.
 - [Reference for coding agents](docs/llm_user_manual.md): every rule and corner case.
 - [Wire format](docs/wire_format.md): the serialization format.
-- [Migrating from 1.x](docs/MIGRATION.md): what to change when you upgrade to 2.0.
+- [Migrating from 2.0, 2.1 or 1.x](docs/MIGRATION.md): what to change when you upgrade to 2.2.
 - [CHANGELOG](data_tamer_cpp/CHANGELOG.rst): what changed in each version.
 
 # Compilation

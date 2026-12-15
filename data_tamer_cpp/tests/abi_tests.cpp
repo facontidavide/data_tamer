@@ -108,7 +108,7 @@ TEST(ABI, DataSinkHasNoDataAndChannelDefaultsIsPinned)
 // the width of an enum), so a change to one of them makes a newer libdata_tamer.so
 // misbehave with consumers built against an older header. When a pin fails, do not
 // just update the number: the change is an ABI break, which needs a new SOVERSION
-// (the major version, see "Versioning and ABI policy" in CLAUDE.md) and a CHANGELOG
+// (see "Versioning and ABI policy" in CLAUDE.md) and a CHANGELOG
 // entry. The libabigail job (tools/abi_check.sh) checks what sizes cannot: vtable
 // slots, member types, removed symbols. Pinning Snapshot, MCAPRingDump and Schema
 // completely, although appending a field would be safe for readers, is deliberate.

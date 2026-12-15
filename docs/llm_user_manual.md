@@ -42,11 +42,14 @@ package finds them on the machine that builds the consumer.
 ### Versions and binary compatibility
 
 - `DATA_TAMER_VERSION` (defined by the target) is the library version, `X.Y.Z`. The shared
-  library installs as `libdata_tamer.so.X.Y.Z` with the SONAME `libdata_tamer.so.X`
-  (`libdata_tamer.so.2` for every 2.x release; under ROS 2 `libdata_tamer_v2.so.2`). A
-  binary linked against it loads any later `2.x` library, so a minor or patch update can
-  replace the `.so` without rebuilding. A new major version has a new SONAME: rebuild.
-- `find_package(data_tamer 2 REQUIRED)` accepts any `2.x` and rejects other majors.
+  library installs as `libdata_tamer.so.X.Y.Z` with the SONAME
+  `libdata_tamer.so.2.2` (under ROS 2 `libdata_tamer_v2.so.2.2`) from 2.2 on. A binary
+  built against 2.2 loads any later `2.x` library, so a minor or patch update can
+  replace the `.so` without rebuilding. 2.0 and 2.1 have another ABI and the SONAME
+  `libdata_tamer.so.2`: rebuild every binary when you move from them to 2.2, and do not
+  load both into one process (they share the namespace `DataTamer2`).
+- `find_package(data_tamer 2 REQUIRED)` accepts any `2.x` and rejects other majors; ask
+  for `2.2` if you use `PublishedValue` or rely on the non-blocking `takeSnapshot()`.
 - Code you compile into your binary does not change when the library is updated in place:
   the header-only parts (`LoggedValue::set`, the `registerValue` templates, default
   arguments, member initializers of option structs such as `ROS2PublisherOptions`) keep
@@ -547,7 +550,7 @@ cycle must be real-time too.
 `takeSnapshot()` is the only call that takes a snapshot, and it is lock-free: except in
 the call that starts logging, it never blocks on a lock, never allocates and never
 throws. Where it would have to wait or allocate it captures nothing and reports why as
-a `SnapshotResult`. Call it from any thread, real-time threads included. (2.x also had
+a `SnapshotResult`. Call it from any thread, real-time threads included. (2.0 and 2.1 had
 a blocking `takeSnapshot()`, and called this one `tryTakeSnapshot()`: see
 [MIGRATION.md](MIGRATION.md).)
 
@@ -1298,7 +1301,7 @@ with another standard library (`docs/wire_format.md`, section 5).
       and runs sink callbacks (a DDS write for ROS 2).
 - [ ] Let a registered vector or text grow after `startLogging()` without
       `setPayloadCapacity()`: every snapshot returns `oversize` until it fits again.
-- [ ] Expected `takeSnapshot()` to wait for a writer or to throw, as in 2.x: it returns
+- [ ] Expected `takeSnapshot()` to wait for a writer or to throw, as in 2.1: it returns
       `blocked`, `serialize_failed` or `start_failed`.
 - [ ] Ignored `SnapshotResult` and never read `stats()`: drops stay invisible.
 - [ ] Kept the default pool with a sink that stalls longer than it lasts (1 s at 1 kHz for

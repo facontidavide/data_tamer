@@ -4,6 +4,12 @@ Changelog for package data_tamer
 
 Unreleased
 ----------
+* **Rebuild required**: 2.2 breaks the ABI of 2.0 and 2.1 without a new major version.
+  The SONAME is now ``libdata_tamer.so.2.2`` (``libdata_tamer_v2.so.2.2`` under ROS 2;
+  it was ``.so.2``), so a binary built against 2.0 or 2.1 does not load the new library
+  by mistake. The namespace ``DataTamer2``, ``find_package(data_tamer 2)``, the include
+  directory, the ROS 2 package name and the wire format are unchanged. See "Migrating
+  from 2.0 or 2.1 to 2.2" in ``docs/MIGRATION.md``.
 * **Breaking**: ``tryTakeSnapshot()`` is removed and ``takeSnapshot()`` takes its place
   and its behaviour. There is one way to take a snapshot, and it is lock-free: once
   logging started, ``takeSnapshot()`` never blocks, allocates or throws (``noexcept``,
@@ -21,7 +27,7 @@ Unreleased
 
   ``LogChannel::writeLockWaitMaxNs()``, ``payloadReallocations()`` and the ``Stats``
   fields ``write_lock_wait_max_ns`` and ``payload_reallocations`` are removed with the
-  code they measured. ABI break: binaries built against 2.x must be rebuilt.
+  code they measured.
 * ``PublishedValue<T>`` (``LogChannel::createPublishedValue<T>()``,
   ``data_tamer_v2/published_value.hpp``): a value that one thread writes and that a
   snapshot never waits for. It keeps three copies of ``T``; ``set()`` and ``publish()``

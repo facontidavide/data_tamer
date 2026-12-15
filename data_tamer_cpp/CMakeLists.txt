@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # The ROS 2 package of 2.x is data_tamer_v2: it installs side by side with the released
 # data_tamer_cpp 1.x. Plain CMake and conan installs are the package data_tamer.
-project(data_tamer_v2 VERSION 2.1.0 LANGUAGES CXX)
+project(data_tamer_v2 VERSION 2.2.0 LANGUAGES CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -93,11 +93,13 @@ add_library(data_tamer
 add_library(data_tamer::data_tamer ALIAS data_tamer)
 
 # Versioned shared library: libdata_tamer.so.<major>.<minor>.<patch>, with the
-# SONAME libdata_tamer.so.<major> (the ABI generation). Any ABI-breaking change
-# bumps the major version: see "ABI policy" in CLAUDE.md. Ignored by static builds.
+# SONAME libdata_tamer.so.<SOVERSION>. SOVERSION is the ABI generation, set by hand: 2.2
+# broke the ABI of 2.0 and 2.1 (SOVERSION 2) without a new major version. Any other
+# ABI-breaking change needs a new one: see "Versioning and ABI policy" in CLAUDE.md.
+# Ignored by static builds.
 set_target_properties(data_tamer PROPERTIES
     VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION_MAJOR})
+    SOVERSION 2.2)
 # Under ROS 2 nothing may collide with the files of data_tamer_cpp 1.x in the same prefix
 # (/opt/ros/<distro>), which has an unversioned libdata_tamer.so: libdata_tamer_v2.so.
 # The headers (include/data_tamer_v2) differ from 1.x everywhere.

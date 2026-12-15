@@ -248,7 +248,7 @@ it becomes `serialize_failed` (the throw itself allocates: fix the serializer). 
 threads may take snapshots of one channel: they take turns on its write mutex, and
 `takeSnapshot()` returns `blocked` while another snapshot holds it.
 `takeSnapshot()` doesn't allocate when data_tamer is loaded with `dlopen()` either, in
-a plugin for example. There is no blocking variant: 2.x had one under this name and
+a plugin for example. There is no blocking variant: 2.0 and 2.1 had one under this name and
 called the lock-free one `tryTakeSnapshot()` (see [MIGRATION.md](MIGRATION.md)).
 
 With Clang 20 or later the compiler and RealtimeSanitizer can check your loop. The
@@ -528,9 +528,11 @@ implementation is part of libdata_tamer, so don't define `MCAP_IMPLEMENTATION` a
 link another MCAP library. A static install also needs zstd and lz4 where you build; its
 CMake package finds them.
 
-The shared library has the SONAME `libdata_tamer.so.2` (`libdata_tamer_v2.so.2` under
-ROS 2), so a program built against any 2.x release runs with any later 2.x library, and
-`find_package(data_tamer 2 REQUIRED)` accepts any 2.x. Defaults that live in headers
+The shared library has the SONAME `libdata_tamer.so.2.2` (`libdata_tamer_v2.so.2.2` under
+ROS 2), so a program built against 2.2 runs with any later 2.x library. 2.0 and 2.1 had
+another ABI (`libdata_tamer.so.2`): programs built against them must be rebuilt for 2.2.
+`find_package(data_tamer 2 REQUIRED)` accepts any 2.x, `find_package(data_tamer 2.2
+REQUIRED)` the ones with the API of this manual. Defaults that live in headers
 change only when you rebuild. Under ROS 2, one process can also load data_tamer 1.x and
 2.x, e.g. two plugins built against different majors: the library's namespace is
 `DataTamer2`, and `SerializeMe` and `DataTamerParser` are in an inline namespace `v2`, so
@@ -649,7 +651,7 @@ Yes. A disabled value costs one bit per snapshot and no payload.
 
 Yes, once logging started: it never blocks, allocates or throws, and returns a
 `SnapshotResult` that says why when it recorded nothing. Call `startLogging()` before
-the loop, as shown in [Real-time use](#real-time-use). (In 2.x it was not: the
+the loop, as shown in [Real-time use](#real-time-use). (In 2.0 and 2.1 it was not: the
 lock-free call was `tryTakeSnapshot()`.)
 
 ### Can one sink serve several channels?
