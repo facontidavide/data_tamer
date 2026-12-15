@@ -73,9 +73,14 @@ struct Target
 {
   std::optional<RegistrationID> id;
   std::shared_ptr<LoggedValue<double>> logged;
+  std::shared_ptr<PublishedValue<Reading>> published;
 
   bool isEnabled(const LogChannel& channel) const
   {
+    if(published)
+    {
+      return published->isEnabled();
+    }
     return logged ? logged->isEnabled() : id && channel.isEnabled(*id);
   }
 };
@@ -123,6 +128,12 @@ std::vector<Scenario> scenarios()
       },
       8,
       { { "target", 42.0 } } },
+    { "published value",
+      [](LogChannel& c, Target& t) {
+        t.published = c.createPublishedValue<Reading>("target", g_reading);
+      },
+      8,
+      { { "target/value", 9.0 } } },
     { "custom serializer with a schema",
       [](LogChannel& c, Target& t) {
         t.id = c.registerCustomValue("target", &g_blob, g_blob_serializer);

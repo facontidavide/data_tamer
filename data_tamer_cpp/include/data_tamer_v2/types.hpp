@@ -137,6 +137,8 @@ class LogChannel;
 class ChannelSharedState;
 template <typename T>
 class LoggedValue;
+template <typename T>
+class PublishedValue;
 
 /**
  * @brief Handle to one registration, returned by LogChannel::registerValue and friends.
@@ -160,6 +162,8 @@ private:
   friend class ChannelSharedState;
   template <typename T>
   friend class LoggedValue;
+  template <typename T>
+  friend class PublishedValue;
   friend struct std::hash<RegistrationID>;
 
   RegistrationID(uint32_t index, uint32_t generation)

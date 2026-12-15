@@ -10,6 +10,7 @@
 #include "data_tamer_v2/decode.hpp"
 #include "data_tamer_v2/logged_value.hpp"
 #include "data_tamer_v2/names.hpp"
+#include "data_tamer_v2/published_value.hpp"
 #include "data_tamer_v2/types.hpp"
 #include "data_tamer_v2/mcap_reader.hpp"
 #include "data_tamer_v2/values.hpp"
@@ -78,6 +79,9 @@ std::string_view TypeDefinition(Probe& p, AddField& add)
   }
   auto logged = channel->createLoggedValue<double>("logged");
   logged->set(1.0);
+  auto published = channel->createPublishedValue<Probe>("published");
+  published->set(probe);
+  published->publish([](Probe& buffer) { buffer = Probe(); });
   auto tx = channel->scopedWrite();
   channel->addDataSink(DataTamer2::DummySink::create());
   const DataTamer2::Snapshot snapshot{};

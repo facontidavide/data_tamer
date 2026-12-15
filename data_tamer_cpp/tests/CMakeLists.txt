@@ -22,6 +22,7 @@ set(DATATAMER_TEST_SOURCES
     value_ptr_bounds_tests.cpp
     basic_type_tests.cpp
     logged_value_tests.cpp
+    published_value_tests.cpp
     shared_state_tests.cpp
     channel_control_tests.cpp
     registration_atomicity_tests.cpp
@@ -376,12 +377,17 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         REGEX "needs a little endian host")
 endif()
 
-# logged_value.hpp must work on its own. The program includes nothing else, so it links
-# only if the header defines the members it calls; a test builds it on demand.
+# logged_value.hpp and published_value.hpp must each work on their own. Each program
+# includes nothing else, so it links only if the header defines the members it calls; a
+# test builds it on demand.
 add_executable(logged_value_alone EXCLUDE_FROM_ALL logged_value_alone.cpp)
 target_link_libraries(logged_value_alone PRIVATE data_tamer)
 data_tamer_strict_cxx17(logged_value_alone)
 data_tamer_add_build_test(logged_value_header_alone logged_value_alone)
+add_executable(published_value_alone EXCLUDE_FROM_ALL published_value_alone.cpp)
+target_link_libraries(published_value_alone PRIVATE data_tamer)
+data_tamer_strict_cxx17(published_value_alone)
+data_tamer_add_build_test(published_value_header_alone published_value_alone)
 
 # Text registers without relaxed template template matching (P0522), as with Clang 18
 # and older; GCC can turn that matching off.

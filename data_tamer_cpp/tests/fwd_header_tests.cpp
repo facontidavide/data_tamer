@@ -44,6 +44,7 @@ void takesSnapshot(const DataTamer2::Snapshot& snapshot);
 void takesSnapshotRef(const DataTamer2::SnapshotRef& snapshot);
 void takesId(const DataTamer2::RegistrationID& id);
 void takesLogged(const std::shared_ptr<DataTamer2::LoggedValue<double>>& value);
+void takesPublished(const std::shared_ptr<DataTamer2::PublishedValue<double>>& value);
 
 struct Holder
 {

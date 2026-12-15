@@ -49,6 +49,9 @@ visualize your logs offline or in real-time.
   blocks nor allocates. With Clang 20 or later, the real-time API is
   `[[clang::nonblocking]]`, so `-Wfunction-effects` and RealtimeSanitizer check your
   control loop.
+- **Writers that never delay the snapshot**: a scalar `LoggedValue` is one atomic, and a
+  `PublishedValue` (a struct, an array, a vector) swaps buffers with the snapshot
+  instead of locking, so another thread can write at any time.
 - **Multi-sink architecture**: recorded data can be forwarded to multiple "backends".
 - **Very low serialization overhead**, in the order of 1 bit per traced value.
 - The user can enable/disable traced variables at run-time.
