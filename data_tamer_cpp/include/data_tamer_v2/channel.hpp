@@ -66,8 +66,8 @@ enum class SnapshotResult : uint8_t
   /// captured; the next call retries. takeSnapshot() throws instead.
   start_failed,
   /// Every attached sink has fallen behind by the whole pool capacity
-  /// (setPoolCapacity()), so the sample is lost and nothing captured (see
-  /// poolExhausted()).
+  /// (setPoolCapacity()), or sinks kept SnapshotRefs past onSnapshot() until no slot was
+  /// left (see DataSink): the sample is lost and nothing captured (see poolExhausted()).
   pool_exhausted,
   /// tryTakeSnapshot(): the payload outgrew the slot (see droppedOversize()).
   oversize,
@@ -233,8 +233,9 @@ public:
    * SinkWorker::create<T>()) that receives this channel's snapshots.
    *
    * A channel holds at most kMaxSinks sinks: one more throws std::runtime_error.
-   * If logging started, this allocates the sink's queue and calls its onSchema() on
-   * the calling thread: not real-time safe. Otherwise startLogging() does both.
+   * If logging started, this allocates the sink's queue and its pool slots and calls
+   * its onSchema() on the calling thread: not real-time safe. Otherwise startLogging()
+   * does all of it.
    * From a callback of `sink` it throws std::logic_error instead (see DataSink).
    * @return false if the sink was attached already, true otherwise.
    */
@@ -356,9 +357,9 @@ public:
   /// Longest time takeSnapshot() blocked on the write mutex, in nanoseconds.
   [[nodiscard]] uint64_t writeLockWaitMaxNs() const noexcept DATA_TAMER_NONBLOCKING;
 
-  /// Snapshots lost because every attached sink had fallen behind by the whole pool
-  /// capacity (the result `pool_exhausted`). When only some had, Stats::dropped_by_sink
-  /// counts it.
+  /// Snapshots lost for every attached sink (the result `pool_exhausted`): each had
+  /// fallen behind by the whole pool capacity, or sinks kept SnapshotRefs until no slot
+  /// was left. When only some had fallen behind, Stats::dropped_by_sink counts it.
   [[nodiscard]] uint64_t poolExhausted() const noexcept DATA_TAMER_NONBLOCKING;
 
   /// Sets the minimum payload bytes reserved by each pool slot. Zero (the default)
@@ -376,8 +377,8 @@ public:
   /// std::invalid_argument for zero.
   void setPoolCapacity(size_t count);
 
-  /// Sets the capacity in time: ceil(stall_tolerance / snapshot_period) slots, enough
-  /// to absorb a sink stall of that length (200 ms at 1 kHz gives 200 slots). Both
+  /// Sets the capacity in time: ceil(stall_tolerance / snapshot_period) snapshots per
+  /// sink, enough to absorb a sink stall of that length (200 ms at 1 kHz gives 200). Both
   /// arguments must be positive (std::invalid_argument); otherwise as the count
   /// overload.
   void setPoolCapacity(std::chrono::nanoseconds stall_tolerance,

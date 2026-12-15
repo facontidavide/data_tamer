@@ -26,7 +26,8 @@ included.
    `using namespace DataTamer2;`). `SerializeMe` and `DataTamerParser` keep their names.
 3. Create sinks with their `create()` function, and port custom sinks to `DataSink`.
 4. Replace `if(!channel->takeSnapshot())` with `if(!accepted(channel->takeSnapshot()))`.
-5. In other threads, replace `writeMutex()` with `scopedWrite()`.
+5. In other threads, replace `writeMutex()` with `scopedWrite()`, or publish structs and
+   vectors with `createPublishedValue()`, which never delays a snapshot.
 6. Replace `finishQueueAndStop()` and the `*AcceptingSnapshots()` calls with
    `worker->stop()` and `start()`, or `ChannelsRegistry::Global().stopAll()` (`shutdown()`
    at the end of `main()`, which also drops the channels that borrow your variables). A
@@ -354,7 +355,7 @@ the longest stall you want to absorb, before `startLogging()`:
 
 ```cpp
 using namespace std::chrono_literals;
-channel->setPoolCapacity(2s, 1ms);  // 2000 slots: a 2 s stall at 1 kHz
+channel->setPoolCapacity(2s, 1ms);  // 2000 per sink: a 2 s stall at 1 kHz
 ```
 
 `ChannelsRegistry::setChannelDefaults()` applies the same setting to every new channel.

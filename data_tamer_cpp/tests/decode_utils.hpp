@@ -24,21 +24,28 @@ inline DataTamerParser::SnapshotView viewOf(const DataTamer2::Snapshot& snapshot
            { snapshot.payload.data(), snapshot.payload.size() } };
 }
 
-/// What the standalone parser reads from `snapshot` with the schema `channel` wrote:
-/// every number by the name of its field. The payload must end with the last field.
-inline std::map<std::string, double> decode(const DataTamer2::LogChannel& channel,
-                                            const DataTamer2::Snapshot& snapshot)
+/// What the standalone parser reads from `snapshot`: every number by the name of its
+/// field. The payload must end with the last field.
+inline std::map<std::string, double> decode(const DataTamerParser::Schema& schema,
+                                            const DataTamerParser::SnapshotView& snapshot)
 {
-  const auto schema =
-      DataTamerParser::BuildSchemaFromText(DataTamer2::ToStr(channel.getSchema()));
   std::map<std::string, double> values;
   const bool complete = DataTamerParser::ParseSnapshot(
-      schema, viewOf(snapshot),
+      schema, snapshot,
       [&](const std::string& name, const DataTamerParser::VarNumber& number) {
         values[name] = std::visit([](const auto& x) { return double(x); }, number);
       });
   EXPECT_TRUE(complete) << "bytes are left after the last field";
   return values;
+}
+
+/// The same, with the schema `channel` wrote.
+inline std::map<std::string, double> decode(const DataTamer2::LogChannel& channel,
+                                            const DataTamer2::Snapshot& snapshot)
+{
+  return decode(
+      DataTamerParser::BuildSchemaFromText(DataTamer2::ToStr(channel.getSchema())),
+      viewOf(snapshot));
 }
 
 /// What the parser reads from `snapshot`, with a string callback: the numbers, and the

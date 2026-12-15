@@ -1,15 +1,8 @@
 #pragma once
 
 // What a sink received, checked snapshot by snapshot: which cycles of the program's loop,
-// in which order and with which values.
-//
-// The first part of a field name is its group ("loop", "plan"), and whoever writes a
-// group gives all of its values the same number:
-// - "loop" is written by the snapshot thread with the cycle number, which is the
-//   timestamp too: another number is data of another cycle;
-// - any other group is written by another thread, with the number of the write. Which
-//   write a snapshot shows is not prescribed, but it is a complete one (a group with two
-//   numbers is half-written) and never older than in the snapshot before.
+// in which order and with which values. In every cycle the loop gives all of its values
+// the number of the cycle, which is the timestamp too.
 
 #include "data_tamer_v2/data_sink.hpp"
 #include "data_tamer_v2/data_tamer_parser.hpp"
@@ -20,23 +13,18 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <utility>
-#include <variant>
 #include <vector>
 
 namespace DataTamerTest
 {
-// How long a snapshot that should arrive may take before the test calls it lost.
-constexpr auto kPatience = std::chrono::seconds(3);
-
 /// One snapshot, decoded.
 struct Record
 {
@@ -49,32 +37,19 @@ struct Record
 inline std::string problemsOf(const std::vector<Record>& records, int64_t first,
                               int64_t last)
 {
-  int64_t lost = 0, repeated = 0, disordered = 0, other_cycle = 0, torn = 0, older = 0;
+  int64_t lost = 0, repeated = 0, disordered = 0, wrong = 0;
   std::map<int64_t, int> times;
-  std::map<std::string, double> previous;
   int64_t previous_cycle = first - 1;
   for(const auto& record : records)
   {
     times[record.cycle]++;
     disordered += record.cycle < previous_cycle;
     previous_cycle = record.cycle;
-
-    std::map<std::string, double> groups;
-    bool is_torn = false;
-    for(const auto& [name, value] : record.values)
-    {
-      const auto group = name.substr(0, name.find('/'));
-      const auto [entry, inserted] = groups.emplace(group, value);
-      is_torn |= entry->second != value;
-    }
-    torn += is_torn;
-    other_cycle += groups.count("loop") == 0 || groups["loop"] != double(record.cycle);
-    for(const auto& [group, value] : groups)
-    {
-      const auto before = previous.find(group);
-      older += before != previous.end() && value < before->second && group != "loop";
-    }
-    previous = groups;
+    wrong +=
+        record.values.empty() ||
+        std::any_of(record.values.begin(), record.values.end(), [&](const auto& field) {
+          return field.second != double(record.cycle);
+        });
   }
   for(int64_t cycle = first; cycle <= last; cycle++)
   {
@@ -95,9 +70,7 @@ inline std::string problemsOf(const std::vector<Record>& records, int64_t first,
   report(lost, "lost");
   report(repeated, "repeated or unexpected");
   report(disordered, "out of order");
-  report(other_cycle, "with the loop's values of another cycle");
-  report(torn, "half-written");
-  report(older, "older than the one before");
+  report(wrong, "with values of another cycle");
   if(!problems.empty())
   {
     problems += "of " + std::to_string(last - first + 1) + " snapshots";
@@ -132,22 +105,6 @@ public:
     }
     std::lock_guard lock(mutex_);
     snapshots_.push_back(*snapshot);
-    received_.notify_all();
-  }
-
-  /// Waits until `count` snapshots have arrived; gives up after kPatience without a new
-  /// one. No snapshot is taken and nothing is stopped meanwhile.
-  void waitFor(size_t count)
-  {
-    std::unique_lock lock(mutex_);
-    while(snapshots_.size() < count)
-    {
-      const auto before = snapshots_.size();
-      if(!received_.wait_for(lock, kPatience, [&] { return snapshots_.size() > before; }))
-      {
-        return;
-      }
-    }
   }
 
   std::vector<Record> records() const
@@ -156,14 +113,8 @@ public:
     std::vector<Record> records;
     for(const auto& snapshot : snapshots_)
     {
-      Record record{ snapshot.timestamp.count(), {} };
-      EXPECT_TRUE(DataTamerParser::ParseSnapshot(
-          schema_, viewOf(snapshot),
-          [&](const std::string& name, const DataTamerParser::VarNumber& number) {
-            record.values[name] =
-                std::visit([](const auto& value) { return double(value); }, number);
-          }));
-      records.push_back(std::move(record));
+      records.push_back(
+          { snapshot.timestamp.count(), decode(schema_, viewOf(snapshot)) });
     }
     return records;
   }
@@ -172,7 +123,6 @@ private:
   Gate* stall_;
   std::chrono::microseconds delay_;
   mutable std::mutex mutex_;
-  std::condition_variable received_;
   DataTamerParser::Schema schema_;
   std::vector<DataTamer2::Snapshot> snapshots_;
 };
@@ -181,15 +131,10 @@ private:
 inline std::vector<Record> recordsOfFile(const std::string& path)
 {
   std::vector<Record> records;
-  DataTamer2::ForEachValue(path, [&](const std::string&, uint64_t timestamp,
-                                     const std::string& name,
-                                     const DataTamerParser::VarNumber& number) {
-    if(records.empty() || records.back().cycle != int64_t(timestamp))
-    {
-      records.push_back({ int64_t(timestamp), {} });
-    }
-    records.back().values[name] =
-        std::visit([](const auto& value) { return double(value); }, number);
+  DataTamer2::ForEachSnapshot(path, [&](const std::string&,
+                                        const DataTamerParser::Schema& schema,
+                                        const DataTamerParser::SnapshotView& snapshot) {
+    records.push_back({ int64_t(snapshot.timestamp), decode(schema, snapshot) });
   });
   return records;
 }

@@ -274,8 +274,8 @@ registration throws `std::runtime_error`. Rules:
   outgrows its capacity: on a real-time thread `reserve()` it beforehand, or assign a
   `std::string_view` of storage that outlives the registration (a string literal). The
   snapshot reads through a `std::string_view`: its characters must stay valid.
-- A text written by a thread other than the snapshot thread is written inside
-  `scopedWrite()`, as a vector is.
+- A text written by a thread other than the snapshot thread is a
+  `PublishedValue<std::string>`, or is written inside `scopedWrite()`, as a vector is.
 
 ### Names
 
@@ -593,7 +593,7 @@ wait. `accepted(result)` (`channel.hpp`, `constexpr`, real-time safe) is true fo
 | `rejected` | Captured, but no sink took it: every worker is stopped, or some are and the others have fallen behind by the whole pool capacity. | Same as `partial`. |
 | `no_sinks` | No sink attached; nothing captured. Before `startLogging()` the schema stays open. | Attach a sink. |
 | `start_failed` | `tryTakeSnapshot()` called `startLogging()`, which threw (a sink's `onSchema()`, an allocation, a call from a sink callback); nothing captured. `takeSnapshot()` throws instead. | Fix the cause; the next call retries. |
-| `pool_exhausted` | Every attached sink has fallen behind by the whole pool capacity; the sample is lost for every sink, and no value was read. | Raise `setPoolCapacity()`, or fix the slow sinks. |
+| `pool_exhausted` | Every attached sink has fallen behind by the whole pool capacity, or sinks kept `SnapshotRef`s past `onSnapshot()` until no slot was left; the sample is lost for every sink, and no value was read. | Raise `setPoolCapacity()`, or fix the slow sinks; copy a snapshot instead of keeping its reference. |
 | `oversize` | `tryTakeSnapshot()`: the payload outgrew the slot. | Raise `setPayloadCapacity()`. |
 | `blocked` | `tryTakeSnapshot()`: a writer or another snapshot held the write mutex past the spin budget. Either variant: the calling thread holds it. | Publish the value with `createPublishedValue()`, which takes no mutex. Otherwise shorten `scopedWrite()` scopes and pointer guards; release them before a snapshot. |
 | `serialize_failed` | `tryTakeSnapshot()`: a serializer threw; nothing captured. A `CustomSerializer` or a type's `define()`/`TypeDefinition()` failed, or another thread changed a container without `scopedWrite()` (a data race, which can also crash). | Make the serializer not throw; write such variables inside `scopedWrite()`. |
@@ -648,7 +648,7 @@ Through a plain `SinkWorker`, `sink()` is the `DataSink&` and `worker->as<T>()` 
 - `std::make_shared<SinkWorkerOf<T>>(std::make_unique<T>(...), SinkWorker::Delivery::Manual)`
   builds a worker by hand, to choose `Delivery::Manual` (no thread: you call `drain()`),
   and keeps the typed `sink()`; `SinkWorker(std::unique_ptr<DataSink>, Delivery)` is the
-  untyped form. There is no queue size to set.
+  untyped form. The queue length is the `setPoolCapacity()` of each attached channel.
 
 ### Shutdown
 
@@ -731,10 +731,10 @@ using namespace std::chrono_literals;
 auto& registry = DataTamer2::ChannelsRegistry::Global();
 DataTamer2::ChannelDefaults defaults;
 defaults.pool_stall_tolerance = 2s;   // absorb a 2 s sink stall ...
-defaults.pool_snapshot_period = 1ms;  // ... at 1 kHz: 2000 slots
+defaults.pool_snapshot_period = 1ms;  // ... at 1 kHz: 2000 snapshots per sink
 registry.setChannelDefaults(defaults);
 registry.addDefaultSink(DataTamer2::MCAPSink::create("run.mcap"));
-auto channel = registry.getChannel("controller");  // 2000 slots, MCAP attached
+auto channel = registry.getChannel("controller");  // 2000 per sink, MCAP attached
 // ... register, startLogging(), log ...
 registry.shutdown();  // run.mcap is complete
 ```
@@ -990,8 +990,9 @@ Derive from `DataTamer2::DataSink` and implement the two protected callbacks, pl
   minor release.
 - Throw to report a failure: the worker counts it in `errors()` and goes on.
 - Keep `onSnapshot()` short. A sink that falls behind by more than `setPoolCapacity()`
-  snapshots loses the next ones (`partial`, counted in `stats().dropped_by_sink`); the
-  other sinks of the channel don't.
+  snapshots loses the next ones; the other sinks of the channel don't. The result is
+  `partial`, counted in `stats().dropped_by_sink`, or `pool_exhausted` when no sink had
+  room (always, with a single sink).
 - Do not retain a `SnapshotRef` after `onSnapshot()` returns (`ref.clone()`): it holds a
   slot of the pool, which has none to spare for that. Once they run out, every sink of the
   channel loses samples (`pool_exhausted`).
@@ -1107,12 +1108,12 @@ for 32 KB. Most programs keep it. For a sink that stalls longer, size the pool i
 before `startLogging()`:
 
 ```cpp
-channel->setPoolCapacity(2s, 1ms);  // ceil(2 s / 1 ms) = 2000 slots
+channel->setPoolCapacity(2s, 1ms);  // ceil(2 s / 1 ms) = 2000 snapshots per sink
 ```
 
 `setPoolCapacity(stall_tolerance, snapshot_period)` takes the longest sink stall you
 accept (an MCAP disk flush can take 200 ms) and the snapshot period, and sets
-`ceil(stall_tolerance / snapshot_period)` slots. Both must be positive.
+`ceil(stall_tolerance / snapshot_period)` snapshots per sink. Both must be positive.
 `setPoolCapacity(count)` sets the count directly. Memory is about
 `attached sinks x capacity x (payload bytes + 170)`. It is allocated by `startLogging()`,
 and by `addDataSink()` for a sink attached later; `removeDataSink()` keeps the slots for
@@ -1150,7 +1151,7 @@ copyable.
 |---|---|
 | `attempts` | Every `takeSnapshot()` and `tryTakeSnapshot()` call, whatever it returned |
 | `accepted` | Snapshots at least one sink took: the results `ok` and `partial` |
-| `pool_exhausted` | `pool_exhausted` results: no sink had room. When only some had none, see `dropped_by_sink` |
+| `pool_exhausted` | `pool_exhausted` results: no sink had room, or kept `SnapshotRef`s held every slot. When only some sinks had no room, see `dropped_by_sink` |
 | `dropped_oversize` | `oversize` results of `tryTakeSnapshot()` |
 | `serialize_failures` | `serialize_failed` results of `tryTakeSnapshot()` |
 | `payload_reallocations` | Slots `takeSnapshot()` had to grow |
@@ -1367,6 +1368,5 @@ with another standard library (`docs/wire_format.md`, section 5).
 - [ ] Called `requestDump()` just before exit and let the process end without
       `stop()` (or `ChannelsRegistry::shutdown()` or `stopAll()`, or destroying the
       worker): the dump is never written.
-- [ ] Logged strings: the wire format has none.
 - [ ] Called `setEnabled()` with an id that may be stale on a real-time thread: use
       `trySetEnabled()`.

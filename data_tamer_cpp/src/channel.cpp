@@ -5,6 +5,7 @@
 #include "snapshot_pool.hpp"
 #include "realtime_sanitizer.hpp"
 #include "shared_state.hpp"
+#include "sink_queue.hpp"
 #include "waiter_count.hpp"
 #include "write_mutex.hpp"
 
@@ -287,11 +288,11 @@ struct LogChannel::Pimpl
 
     /// Give the link a queue on its worker, unless it has one. Control path:
     /// allocates, may throw (link unchanged).
-    void ensureQueue(size_t pool_capacity)
+    void ensureQueue(size_t capacity)
     {
       if(!queue)
       {
-        queue = sink->attach(pool_capacity);
+        queue = sink->attach(capacity);
       }
     }
 
@@ -370,15 +371,15 @@ struct LogChannel::Pimpl
   // its onSnapshot() has not returned from, and one more slot for the snapshot being
   // taken. With that many slots no sink can take those of another, however long it
   // stalls. Caller holds control_mutex.
-  [[nodiscard]] size_t slotsForSinks()
+  [[nodiscard]] size_t slotsForSinks() const
   {
-    size_t slots = 1;
-    forEachLink([&](const SinkLink&) { slots += queue_capacity + 1; });
-    return slots;
+    return 1 + sink_count.load(std::memory_order_relaxed) * (queue_capacity + 1);
   }
 
   // Gives `link`, one of `sinks`, its queue on the worker and the pool the slots for it.
   // The slots in use come on top: some belong to queues detached and not drained yet.
+  // Those of attached sinks are then counted twice, on purpose: telling them apart would
+  // race with the snapshots being taken, and too many slots cost only memory.
   // Caller holds control_mutex, and startLogging() created the pool. May throw
   // std::bad_alloc.
   void provideQueue(SinkLink& link)
@@ -1315,7 +1316,7 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
     if(links[i])
     {
       ++attached;
-      full[i] = SinkWorker::isFull(*links[i]->queue);
+      full[i] = links[i]->queue->full();
       last = full[i] ? last : i;
     }
   }
@@ -1396,12 +1397,8 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
     {
       continue;
     }
-    if(full[i])
-    {
-      link->dropped.fetch_add(1, std::memory_order_relaxed);
-      continue;
-    }
-    const auto push = i == last ? link->sink->tryPush(*link->queue, std::move(parent)) :
+    const auto push = full[i]   ? SinkWorker::Push::refused :
+                      i == last ? link->sink->tryPush(*link->queue, std::move(parent)) :
                                   link->sink->tryPush(*link->queue, parent.clone());
     if(push == SinkWorker::Push::refused)
     {

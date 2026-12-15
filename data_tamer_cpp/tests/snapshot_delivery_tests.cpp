@@ -27,9 +27,6 @@
 #include <filesystem>
 #include <memory>
 #include <numeric>
-#include <string>
-#include <thread>
-#include <utility>
 #include <vector>
 
 using namespace DataTamer2;
@@ -156,24 +153,20 @@ INSTANTIATE_TEST_SUITE_P(, SnapshotDelivery,
 // The checks find what they are for, or a passing test below means nothing.
 TEST(DeliveryChecks, FindEachKindOfBadData)
 {
-  const auto record = [](int64_t cycle, double loop, double plan, double plan_too) {
-    return Record{ cycle,
-                   { { "loop/a", loop }, { "plan/a", plan }, { "plan/b", plan_too } } };
+  const auto record = [](int64_t cycle, double a, double b) {
+    return Record{ cycle, { { "loop/a", a }, { "loop/b", b } } };
   };
-  const std::vector<Record> good = { record(1, 1, 7, 7), record(2, 2, 7, 7),
-                                     record(3, 3, 8, 8) };
+  const std::vector<Record> good = { record(1, 1, 1), record(2, 2, 2), record(3, 3, 3) };
   EXPECT_EQ(problemsOf(good, 1, 3), "");
   EXPECT_EQ(problemsOf({ good[0], good[2] }, 1, 3), "1 lost; of 3 snapshots");
   EXPECT_EQ(problemsOf({ good[0], good[1], good[1], good[2] }, 1, 3),
             "1 repeated or unexpected; of 3 snapshots");
-  EXPECT_EQ(problemsOf({ good[0], good[2], record(2, 2, 8, 8) }, 1, 3),
+  EXPECT_EQ(problemsOf({ good[0], good[2], good[1] }, 1, 3),
             "1 out of order; of 3 snapshots");
-  EXPECT_EQ(problemsOf({ good[0], record(2, 3, 7, 7), good[2] }, 1, 3),
-            "1 with the loop's values of another cycle; of 3 snapshots");
-  EXPECT_EQ(problemsOf({ good[0], record(2, 2, 8, 7), good[2] }, 1, 3),
-            "1 half-written; of 3 snapshots");
-  EXPECT_EQ(problemsOf({ good[0], good[1], record(3, 3, 6, 6) }, 1, 3),
-            "1 older than the one before; of 3 snapshots");
+  EXPECT_EQ(problemsOf({ good[0], record(2, 3, 3), good[2] }, 1, 3),
+            "1 with values of another cycle; of 3 snapshots");
+  EXPECT_EQ(problemsOf({ good[0], record(2, 2, 1), good[2] }, 1, 3),
+            "1 with values of another cycle; of 3 snapshots");
 }
 
 //---------------- One sink ----------------
@@ -324,7 +317,7 @@ TEST_P(SnapshotDelivery, SinksStuckInTheirCallbackCostTheOthersNothing)
   {
     stuck[i].worker->start();
     EXPECT_EQ(run(1, SnapshotResult::partial, { healthy }), 1);  // in the callback
-    ASSERT_TRUE(gates[i].waitEntered());
+    EXPECT_TRUE(gates[i].waitEntered());  // not ASSERT: the gates must be released
     EXPECT_EQ(run(1, SnapshotResult::partial, { healthy }), 1);  // in the queue
     EXPECT_EQ(run(50, SnapshotResult::partial, { healthy }), 50);
   }

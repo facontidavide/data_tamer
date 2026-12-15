@@ -38,6 +38,10 @@ or publish it using an inter-process communication, for instance, a ROS2 publish
 
 You can easily create your own, specialized sinks.
 
+The user manual shows [how values become a snapshot](docs/USER_MANUAL.md#concepts) and
+[how a snapshot reaches the sinks](docs/USER_MANUAL.md#real-time-use), also when one of
+them stalls.
+
 Use [PlotJuggler](https://github.com/facontidavide/PlotJuggler) to
 visualize your logs offline or in real-time.
 
@@ -52,7 +56,8 @@ visualize your logs offline or in real-time.
 - **Writers that never delay the snapshot**: a scalar `LoggedValue` is one atomic, and a
   `PublishedValue` (a struct, an array, a vector) swaps buffers with the snapshot
   instead of locking, so another thread can write at any time.
-- **Multi-sink architecture**: recorded data can be forwarded to multiple "backends".
+- **Multi-sink architecture**: recorded data can be forwarded to multiple "backends", and
+  a slow one loses only its own snapshots.
 - **Very low serialization overhead**, in the order of 1 bit per traced value.
 - The user can enable/disable traced variables at run-time.
 - **Flight recorder**: `MCAPRingSink` keeps the last seconds in RAM and writes an MCAP file

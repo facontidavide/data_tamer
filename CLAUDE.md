@@ -54,7 +54,8 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     `DATA_TAMER_ARROW`; tests in `tests/arrow_ipc_sink_tests.cpp`, example
     `examples/arrow_ipc.cpp`).
     Library-private headers: `shared_state.hpp` (ChannelSharedState, AtomicWordTable),
-    `snapshot_pool.hpp` (SnapshotPool, PoolSlot: consumers see them as incomplete types),
+    `snapshot_pool.hpp` (SnapshotPool, PoolSlot) and `sink_queue.hpp`
+    (SinkWorker::Attachment, a sink's queue): consumers see them as incomplete types,
     `write_mutex.hpp`, `spin_pause.hpp`, `waiter_count.hpp`, `realtime_sanitizer.hpp`
     (`details::AllowedRealTimeCall`). Not installed; tests and benchmarks have `src/` on
     their include path.
@@ -116,7 +117,8 @@ under "Unreleased" in `data_tamer_cpp/CHANGELOG.rst`.
     snapshots/header stamps and inspectable batches; `src/index.ts` registers
     them. `test/` checks golden bytes with fake MessageEvents, without the app.
 - `docs/`: `USER_MANUAL.md` (for people), `llm_user_manual.md` (for coding agents),
-  `MIGRATION.md` (1.x to 2.0), `wire_format.md` and its golden vectors in
+  `MIGRATION.md` (1.x to 2.0), `images/` (the drawings of the user manual, SVG edited as
+  text, with light and dark colours), `wire_format.md` and its golden vectors in
   `wire_format/vectors/` (`v4/`: a 1.0.4 recording).
 - `tools/`: `check_versions.py` (every version number agrees), `abi_check.sh` (the
   libabigail comparison) and `abi_probe.cpp` (the consumer side of that comparison),
@@ -352,11 +354,11 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   once, the snapshot inside each `onSnapshot()` included: a change that lets a sink hold
   more must count it there. `Pimpl::provideQueue()` grows the pool
   (`SnapshotPool::reserve()`, control path) before a queue is published, the backlog of
-  detached queues included. A snapshot checks every queue first (`SinkWorker::isFull()`)
-  and serializes nothing when none has room. The free slots are a lock-free stack with one
-  consumer, the thread that holds the write mutex: never call `tryAcquire()` without it.
-  The pool is created before `logging_started` and never replaced. Acceptance tests:
-  `tests/snapshot_delivery_tests.cpp`.
+  detached queues included. A snapshot checks every queue first (`Attachment::full()`,
+  `src/sink_queue.hpp`), and serializes nothing when none has room. The free slots
+  are a lock-free stack with one consumer, the thread that holds the write mutex: never
+  call `tryAcquire()` without it. The pool is created before `logging_started` and never
+  replaced. Acceptance tests: `tests/snapshot_delivery_tests.cpp`.
 - A change to the schema text, the payload encoding, the schema hash or the MCAP and ROS
   message layout is a format revision. Update `docs/wire_format.md`, regenerate the
   vectors, update `python/data_tamer_parser.py` (the reference walker, then the compiled

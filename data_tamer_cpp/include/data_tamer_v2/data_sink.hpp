@@ -240,15 +240,12 @@ public:
 
 private:
   friend class LogChannel;
-  /// The queue of one channel on this worker; defined in data_sink.cpp.
+  /// The queue of one channel on this worker; defined in src/sink_queue.hpp.
   struct Attachment;
   /// Allocates a queue of `capacity` snapshots. Control path; may throw.
   Attachment* attach(size_t capacity);
   /// No push may follow. Queued snapshots are still delivered, then the queue is freed.
   void detach(Attachment* attachment) noexcept;
-  /// True if the sink has fallen behind by the whole queue. Only the thread that pushes
-  /// may ask, and a queue with room keeps it until that thread's next push. Real-time safe.
-  [[nodiscard]] static bool isFull(Attachment& attachment) noexcept;
   /// What tryPush() did with a snapshot.
   enum class Push : uint8_t
   {
