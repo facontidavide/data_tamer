@@ -339,7 +339,7 @@ These changes compile without a warning.
 | MCAP reset every 600 s | truncated the file, losing everything recorded before | continues in a new numbered file; disk use is unbounded | `setCreateNewFileOnReset(false)` |
 | Rollover file names | `run.mcap_1` | `run_1.mcap`; numbered names that exist already are skipped, not overwritten (the path given to `create()` is overwritten, as in 1.x) | none |
 | `worker->stop()`, `start()` | (did not exist) | `stop()` closes the MCAP file, `start()` continues in the next numbered file | none |
-| Slow sink | its queue grew without bound | it may fall behind by 8 MiB of snapshots by default, from 64 to 4096 (at 1 kHz, 4 s for a payload under 1800 bytes, 1 s for 8 KB); after that it loses snapshots, and the other sinks don't: the result is `partial`, or `pool_exhausted` when no sink had room | none; `setPoolCapacity()` raises the bound |
+| Slow sink | its queue grew without bound | it may fall behind by 8 MiB of snapshots by default, from 64 to 1024 (at 1 kHz, 1 s for a payload of up to 8 KB); after that it loses snapshots, and the other sinks don't: the result is `partial`, or `pool_exhausted` when no sink had room | none; `setPoolCapacity()` raises the bound |
 | ROS 2 data topic QoS | reliable `KeepAll` | reliable `KeepLast(100)` | `options.data_qos = rclcpp::QoS(rclcpp::KeepAll()).reliable()` |
 | ROS 2 schemas topic | reliable, transient-local `KeepAll`, published with the next snapshot | reliable, transient-local `KeepLast(1)`, published by `startLogging()`; each message holds every schema, as before | none |
 | `LoggedValue::set()` | re-enabled a disabled value | stores only | call `setEnabled(true)` |
@@ -363,7 +363,7 @@ large enough.
 
 The pool belongs to one channel and is allocated by `startLogging()`, with a share for
 each attached sink, so memory grows with the number of channels and of sinks: about 8 MiB
-per channel and sink by default, less for a small payload (4096 slots of about 170 bytes
+per channel and sink by default, less for a small payload (1024 slots of about 170 bytes
 plus the payload reservation) and more above 128 KB (64 slots). Ten channels with payloads
 of 8 KB and two sinks reserve about 160 MiB. Lower the count with
 `setPoolCapacity()` or `setChannelDefaults()` where memory is tight.

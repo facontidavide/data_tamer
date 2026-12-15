@@ -39,11 +39,11 @@ class SnapshotPool
 public:
   /// How many snapshots each sink may hold when LogChannel::setPoolCapacity() was not
   /// called: the slots that fit in kDefaultBytes, at least kDefaultMinCapacity and at
-  /// most kDefaultMaxCapacity (four seconds at 1 kHz), which bounds the memory that
+  /// most kDefaultMaxCapacity (one second at 1 kHz), which bounds the memory that
   /// small payloads take.
   static constexpr size_t kDefaultBytes = size_t(8) << 20;
   static constexpr size_t kDefaultMinCapacity = 64;
-  static constexpr size_t kDefaultMaxCapacity = 4096;
+  static constexpr size_t kDefaultMaxCapacity = 1024;
 
   static constexpr size_t defaultCapacity(size_t payload_capacity, size_t mask_bytes)
   {
@@ -62,7 +62,7 @@ public:
   SnapshotPool& operator=(const SnapshotPool&) = delete;
 
   /// Adds slots until there are `capacity` of them. Allocates; a throw changes nothing.
-  /// Snapshots may go on meanwhile, other calls of reserve() and inUse() may not.
+  /// Snapshots may go on meanwhile, other calls of reserve() may not.
   void reserve(size_t capacity)
   {
     if(capacity <= capacity_)
@@ -77,11 +77,11 @@ public:
       slots[i].snapshot.active_mask.resize(mask_bytes_);
       slots[i].pool = this;
     }
-    blocks_.push_back({ std::move(slots), added });
+    blocks_.push_back(std::move(slots));
     capacity_ = capacity;
     for(size_t i = 0; i < added; i++)
     {
-      pushFree(&blocks_.back().slots[i]);
+      pushFree(&blocks_.back()[i]);
     }
   }
 
@@ -100,6 +100,7 @@ public:
     }
     if(slot)
     {
+      in_use_.fetch_add(1, std::memory_order_relaxed);
       slot->refs.store(1, std::memory_order_relaxed);
     }
     return slot;
@@ -123,34 +124,21 @@ public:
     // acq_rel: the last release follows the reads of every other holder.
     if(slot->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
     {
-      slot->pool->pushFree(slot);
+      SnapshotPool* pool = slot->pool;
+      pool->pushFree(slot);
+      // After the push (release: whoever reads this count finds the slot free), so that
+      // a thread preempted in between leaves the slot counted, not missing.
+      pool->in_use_.fetch_sub(1, std::memory_order_release);
     }
   }
 
   size_t capacity() const { return capacity_; }
 
-  /// Number of slots in use. The count is racy, but a slot held during the whole call
-  /// is counted.
-  size_t inUse() const
-  {
-    size_t count = 0;
-    for(const auto& block : blocks_)
-    {
-      for(size_t i = 0; i < block.size; i++)
-      {
-        count += block.slots[i].refs.load(std::memory_order_relaxed) != 0;
-      }
-    }
-    return count;
-  }
+  /// Number of slots that tryAcquire() gave and that are not free again, those that a
+  /// release() is freeing included.
+  size_t inUse() const { return in_use_.load(std::memory_order_acquire); }
 
 private:
-  struct Block
-  {
-    std::unique_ptr<PoolSlot[]> slots;
-    size_t size;
-  };
-
   void pushFree(PoolSlot* slot)
   {
     slot->next_free = free_.load(std::memory_order_relaxed);
@@ -163,8 +151,9 @@ private:
   const size_t payload_capacity_;
   const size_t mask_bytes_;
   size_t capacity_ = 0;
-  std::vector<Block> blocks_;
+  std::vector<std::unique_ptr<PoolSlot[]>> blocks_;
   alignas(64) std::atomic<PoolSlot*> free_{ nullptr };
+  std::atomic<size_t> in_use_{ 0 };  // same cache line: changed along with free_
 };
 
 }  // namespace DataTamer2

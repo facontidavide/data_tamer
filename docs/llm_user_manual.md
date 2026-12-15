@@ -524,7 +524,7 @@ real-time thread. It:
 
 - freezes the schema;
 - allocates, for each attached sink, a queue of `setPoolCapacity()` references (24 bytes
-  each; by default as many as there are slots in 8 MiB, from 64 to 4096: see
+  each; by default as many as there are slots in 8 MiB, from 64 to 1024: see
   [Snapshot pool](#snapshot-pool-per-channel));
 - allocates the snapshot pool: for each attached sink, the slots that fill its queue and
   one for the snapshot inside its `onSnapshot()`, plus one for the snapshot being taken.
@@ -1102,9 +1102,9 @@ snapshot is dropped and counted; nothing blocks.
 The pool capacity is how many snapshots each attached sink may have queued: how far it may
 fall behind before it loses some. Every sink has that many for itself, whatever the others
 do. By default they are as many as fit in 8 MiB, from the payload bytes each slot reserves,
-at least 64 and at most 4096. At 1 kHz that is 4 s for a payload under 1800 bytes, 1 s for 8 KB and
-250 ms for 32 KB. Most programs keep it. For a sink that stalls longer, size the pool in
-time, before `startLogging()`:
+at least 64 and at most 1024. At 1 kHz that is 1 s for a payload of up to 8 KB and 250 ms
+for 32 KB. Most programs keep it. For a sink that stalls longer, size the pool in time,
+before `startLogging()`:
 
 ```cpp
 channel->setPoolCapacity(2s, 1ms);  // ceil(2 s / 1 ms) = 2000 slots
@@ -1351,8 +1351,8 @@ with another standard library (`docs/wire_format.md`, section 5).
       loop then allocates and runs sink callbacks (a DDS write for ROS 2).
 - [ ] Used `takeSnapshot()` on a real-time thread: use `tryTakeSnapshot()`.
 - [ ] Ignored `SnapshotResult` and never read `stats()`: drops stay invisible.
-- [ ] Kept the default pool with a sink that stalls longer than it lasts (at 1 kHz, 4 s for
-      a payload under 1800 bytes, 1 s for 8 KB).
+- [ ] Kept the default pool with a sink that stalls longer than it lasts (at 1 kHz, 1 s for
+      a payload of up to 8 KB).
 - [ ] Retained a `SnapshotRef` after `onSnapshot()` returned: copy the snapshot.
 - [ ] Did slow work or called a mutating channel API inside `onSnapshot()`.
 - [ ] Set `data_qos` to `KeepAll` for `ROS2PublisherSink` in a robot process: a slow

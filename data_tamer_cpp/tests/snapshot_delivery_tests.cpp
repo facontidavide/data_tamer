@@ -187,15 +187,15 @@ TEST_P(SnapshotDelivery, OneSinkReceivesEveryCycle)
   EXPECT_EQ(problemsOf(sink->records(), 1, 4000), "");
 }
 
-// Three seconds at 1 kHz, for a small snapshot and without setPoolCapacity().
+// One second at 1 kHz, without setPoolCapacity().
 TEST_P(SnapshotDelivery, OneSinkLosesNothingInAStallWithTheDefaultCapacity)
 {
   const auto sink = undrained();
   channel->addDataSink(sink);
   channel->startLogging();
-  EXPECT_EQ(run(3000, SnapshotResult::ok), 3000);
+  EXPECT_EQ(run(1000, SnapshotResult::ok), 1000);
   sink.drain();
-  EXPECT_EQ(problemsOf(sink->records(), 1, 3000), "");
+  EXPECT_EQ(problemsOf(sink->records(), 1, 1000), "");
 }
 
 TEST_P(SnapshotDelivery, OneSinkPastTheCapacityLosesOnlyTheExcess)

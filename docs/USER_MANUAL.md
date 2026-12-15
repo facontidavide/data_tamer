@@ -274,8 +274,8 @@ void controlCycle() noexcept [[clang::nonblocking]]
   first `tryTakeSnapshot()`. A custom serializer that allocates is always reported.
 
 The pool is sized for you: each attached sink may fall behind by as many snapshots as fit
-in 8 MiB, at least 64 and at most 4096. At 1 kHz that is four seconds for a payload under
-1800 bytes (225 doubles) and one second for 8 KB, longer than a disk flush (up to 200 ms).
+in 8 MiB, at least 64 and at most 1024. At 1 kHz that is one second for a payload of up to
+8 KB (1000 doubles), longer than a disk flush (up to 200 ms).
 A sink that stalls longer loses the snapshots taken after that, and only that sink does:
 the call returns `partial`, or `pool_exhausted` when no sink had room.
 `setPoolCapacity(stall, period)` sizes the pool for the stall you want to absorb; its

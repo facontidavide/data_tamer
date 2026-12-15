@@ -92,7 +92,7 @@ private:
  * onStop() and onStart() do nothing by default, and a throw from them is counted too.
  *
  * Keep onSnapshot() short. A sink that falls behind by more than
- * LogChannel::setPoolCapacity() snapshots (by default 8 MiB of them, from 64 to 4096)
+ * LogChannel::setPoolCapacity() snapshots (by default 8 MiB of them, from 64 to 1024)
  * loses the next ones; the other sinks of the channel don't. Do not retain a SnapshotRef
  * after onSnapshot() returns: it holds a slot of the channel's snapshot pool, which has
  * none to spare for that, and once they run out the samples are lost for EVERY sink

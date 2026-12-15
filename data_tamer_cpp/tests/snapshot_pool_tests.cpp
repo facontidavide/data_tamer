@@ -86,6 +86,37 @@ TEST(SnapshotPool, ReserveAddsSlotsAndKeepsThoseInUse)
   EXPECT_EQ(pool->tryAcquire(), nullptr);
 }
 
+// A worker can be preempted inside release(), after it dropped the last reference and
+// before the slot is free again. LogChannel adds inUse() to what the attached sinks need
+// when a sink replaces one whose worker still holds slots: these must be counted.
+TEST(SnapshotPool, SlotsHalfwayThroughReleaseAreInUse)
+{
+  constexpr size_t kNeeded = 3;
+  auto pool = makePool(kNeeded);
+  std::vector<PoolSlot*> releasing;
+  for(size_t i = 0; i < kNeeded; ++i)
+  {
+    releasing.push_back(pool->tryAcquire());
+    ASSERT_NE(releasing.back(), nullptr);
+    releasing.back()->refs.store(0);  // the first half of release()
+  }
+  EXPECT_EQ(pool->inUse(), kNeeded);
+
+  pool->reserve(kNeeded + pool->inUse());
+  for(size_t i = 0; i < kNeeded; ++i)
+  {
+    EXPECT_NE(pool->tryAcquire(), nullptr) << "slot " << i;
+  }
+  EXPECT_EQ(pool->tryAcquire(), nullptr);
+
+  for(PoolSlot* slot : releasing)
+  {
+    slot->refs.store(1);
+    SnapshotPool::release(slot);  // both halves
+  }
+  EXPECT_EQ(pool->inUse(), kNeeded);
+}
+
 // A failed allocation leaves the pool as it was, whichever one it is.
 TEST(SnapshotPool, ReserveThatThrowsChangesNothing)
 {

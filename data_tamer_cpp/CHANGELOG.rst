@@ -28,12 +28,11 @@ Unreleased
   with ``pool_exhausted``. Now ``setPoolCapacity()`` is how many snapshots *each* sink may
   have queued, with slots of its own: past that only the stalled sink loses them, counted
   in its ``stats().dropped_by_sink``, and the result is ``partial``. ``pool_exhausted``
-  means that no sink had room. With one sink nothing changes but the default below.
-* The default pool capacity is 4096 snapshots at most instead of 1024, still within 8 MiB
-  (now per sink): at 1 kHz a sink may stall for 4 s instead of 1 s for a payload under
-  1800 bytes. Memory per channel grows with the number of sinks, and up to 4 times for a
-  small payload; ``setPoolCapacity()`` lowers it. Both changes are in the library:
-  binaries built against 2.0 or 2.1 get them without a rebuild.
+  means that no sink had room. With one sink nothing changes. The default capacity is
+  what it was, the snapshots that fit in 8 MiB, from 64 to 1024, but for each sink: the
+  memory of a channel grows with the number of its sinks, and ``setPoolCapacity()``
+  lowers it. The change is in the library: binaries built against 2.0 or 2.1 get it
+  without a rebuild.
 * Taking a snapshot finds a free slot in constant time, and no longer reads every slot
   when there is none. ``details/snapshot_pool.hpp``, which no public header includes, is
   no longer installed.

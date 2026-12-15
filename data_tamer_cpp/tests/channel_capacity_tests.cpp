@@ -517,8 +517,8 @@ TEST(ChannelCapacity, AutomaticMinimumAndTryDropRecoverAfterShrink)
 
 using DataTamerTest::acceptedUntilExhausted;
 
-// Without setPoolCapacity(): 8 MiB of slots per sink, between 64 and 4096 of them.
-TEST(ChannelCapacity, DefaultPoolFillsEightMiBBetween64And4096Slots)
+// Without setPoolCapacity(): 8 MiB of slots per sink, between 64 and 1024 of them.
+TEST(ChannelCapacity, DefaultPoolFillsEightMiBBetween64And1024Slots)
 {
   const auto slots = [](auto* value) {
     CapacityWorker sink;
@@ -529,7 +529,7 @@ TEST(ChannelCapacity, DefaultPoolFillsEightMiBBetween64And4096Slots)
     return acceptedUntilExhausted(*channel);
   };
   uint64_t small = 1;
-  EXPECT_EQ(slots(&small), 4096u);  // 4 s at 1 kHz
+  EXPECT_EQ(slots(&small), 1024u);  // 1 s at 1 kHz
   // 32 KiB per slot: 8 MiB holds 255 of them, with the slot overhead.
   auto medium = std::make_unique<std::array<double, 4096>>();
   EXPECT_EQ(slots(medium.get()), SnapshotPool::defaultCapacity(sizeof(*medium), 1));

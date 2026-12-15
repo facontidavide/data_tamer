@@ -370,8 +370,8 @@ public:
   /// Sets how many snapshots each attached sink may have queued: how far it may fall
   /// behind before it loses some. Every sink has that many for itself, so one that stalls
   /// costs the others nothing, and memory grows with the number of sinks. By default as
-  /// many as fit in 8 MiB, at least 64 and at most 4096: 4 s at 1 kHz for a payload under
-  /// 1800 bytes, 1 s for one of 8 KB.
+  /// many as fit in 8 MiB, at least 64 and at most 1024: 1 s at 1 kHz for a payload of up
+  /// to 8 KB.
   /// Call it before startLogging(): it throws std::runtime_error afterwards, and
   /// std::invalid_argument for zero.
   void setPoolCapacity(size_t count);
