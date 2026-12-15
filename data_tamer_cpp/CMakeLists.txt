@@ -162,11 +162,9 @@ if(DATA_TAMER_ARROW)
         C_STANDARD_REQUIRED ON
         C_VISIBILITY_PRESET hidden
         POSITION_INDEPENDENT_CODE ON)
-    target_sources(data_tamer PRIVATE
-        src/sinks/arrow_ipc_sink.cpp
-        $<TARGET_OBJECTS:data_tamer_nanoarrow>)
-    target_include_directories(data_tamer SYSTEM PRIVATE
-        $<TARGET_PROPERTY:data_tamer_nanoarrow,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_sources(data_tamer PRIVATE src/sinks/arrow_ipc_sink.cpp)
+    # Its objects and include directories; BUILD_INTERFACE keeps it out of the export.
+    target_link_libraries(data_tamer PRIVATE $<BUILD_INTERFACE:data_tamer_nanoarrow>)
     target_compile_definitions(data_tamer PUBLIC DATA_TAMER_HAS_ARROW=1)
 endif()
 
@@ -248,7 +246,14 @@ endif()
 # Last: ament_package() must follow every other ament call.
 if(DATA_TAMER_INSTALL)
     include(CMakePackageConfigHelpers)
-    install(DIRECTORY include/ DESTINATION include)
+    # sinks/arrow_ipc_sink.hpp only with the sink: without it, the header would compile
+    # and fail to link.
+    if(DATA_TAMER_ARROW)
+        install(DIRECTORY include/ DESTINATION include)
+    else()
+        install(DIRECTORY include/ DESTINATION include
+            PATTERN arrow_ipc_sink.hpp EXCLUDE)
+    endif()
     if(NOT DATA_TAMER_BUILD_ROS AND NOT DATA_TAMER_USE_SYSTEM_MCAP)
         install(DIRECTORY ${DATA_TAMER_MCAP_INCLUDE_DIR}/mcap
             DESTINATION include/data_tamer_v2_mcap)

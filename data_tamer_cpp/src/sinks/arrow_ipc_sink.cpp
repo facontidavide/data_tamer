@@ -1,18 +1,16 @@
 #include "data_tamer_v2/sinks/arrow_ipc_sink.hpp"
 
+#include "data_tamer_v2/contrib/SerializeMe.hpp"
 #include "data_tamer_v2/sinks/mcap_sink.hpp"  // details::NumberedPath
 #include "data_tamer_v2/types.hpp"
+#include "fd_writable.hpp"  // details::errnoText
 
 #include <algorithm>
 #include <cerrno>
-#include <cfloat>
-#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <exception>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -21,7 +19,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -56,6 +53,40 @@ constexpr std::string_view kPrefix = "ArrowIPCSink: ";
   throw std::runtime_error(std::string(kPrefix) + what);
 }
 
+/// A schema that Arrow cannot represent. what() is the reason, without the prefix.
+struct Unsupported : std::runtime_error
+{
+  using std::runtime_error::runtime_error;
+};
+
+/// Runs every step, keeps the first error and throws it at the end.
+struct FirstError
+{
+  std::string message;
+  template <typename F>
+  void run(F&& step)
+  {
+    try
+    {
+      step();
+    }
+    catch(const std::runtime_error& e)
+    {
+      if(message.empty())
+      {
+        message = e.what();
+      }
+    }
+  }
+  void rethrow() const
+  {
+    if(!message.empty())
+    {
+      throw std::runtime_error(message);
+    }
+  }
+};
+
 void check(ArrowErrorCode code, const char* what, const ArrowError* error = nullptr)
 {
   if(code == NANOARROW_OK)
@@ -65,7 +96,7 @@ void check(ArrowErrorCode code, const char* what, const ArrowError* error = null
   std::string message = what;
   message += ": ";
   message += (error != nullptr && error->message[0] != '\0') ? error->message :
-                                                               std::strerror(code);
+                                                               details::errnoText(code);
   fail(message);
 }
 
@@ -80,16 +111,18 @@ size_t saturatingMul(size_t a, size_t b)
 }
 
 //------------------------------------------------------------------
-/// Reads the payload. The wire format is little-endian (docs/wire_format.md), like the
-/// hosts this sink is built for (see the static_assert below).
+/// Reads the little-endian payload (docs/wire_format.md) with SerializeMe, which
+/// swaps the bytes on a big-endian host.
 struct Reader
 {
-  const uint8_t* data;
-  size_t size;
+  SerializeMe::SpanBytesConst span;
+
+  [[nodiscard]] const uint8_t* data() const { return span.data(); }
+  [[nodiscard]] size_t size() const { return span.size(); }
 
   void need(size_t n) const
   {
-    if(n > size)
+    if(n > span.size())
     {
       fail("payload truncated: the snapshot does not match its schema");
     }
@@ -99,24 +132,15 @@ struct Reader
   {
     need(sizeof(T));
     T value;
-    std::memcpy(&value, data, sizeof(T));
-    data += sizeof(T);
-    size -= sizeof(T);
+    SerializeMe::DeserializeFromBuffer(span, value);
     return value;
   }
   void skip(size_t n)
   {
     need(n);
-    data += n;
-    size -= n;
+    span.trimFront(n);
   }
 };
-
-#if defined(__BYTE_ORDER__)
-static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "ArrowIPCSink reads the "
-                                                         "little-endian payload in host "
-                                                         "order");
-#endif
 
 //------------------------------------------------------------------
 /// A field of the schema, resolved: a custom type is expanded into its fields.
@@ -176,18 +200,18 @@ Node buildNode(const TypeField& field, const Schema& schema,
   }
   if(schema.custom_schemas.count(field.type_name) != 0)
   {
-    fail("the custom type \"" + field.type_name +
-         "\" has its own encoding, which Arrow cannot represent");
+    throw Unsupported("the custom type \"" + field.type_name +
+                      "\" has its own encoding, which Arrow cannot represent");
   }
   const auto it = schema.custom_types.find(field.type_name);
   if(it == schema.custom_types.end())
   {
-    fail("the schema does not define the type \"" + field.type_name + "\"");
+    throw Unsupported("the schema does not define the type \"" + field.type_name + "\"");
   }
   if(std::find(stack.begin(), stack.end(), field.type_name) != stack.end())
   {
-    fail("the type \"" + field.type_name +
-         "\" contains itself, which Arrow cannot represent");
+    throw Unsupported("the type \"" + field.type_name +
+                      "\" contains itself, which Arrow cannot represent");
   }
   stack.push_back(field.type_name);
   for(const auto& sub_field : it->second)
@@ -272,11 +296,8 @@ void setElementType(ArrowSchema* element, const Node& node)
     check(ArrowSchemaSetType(element, arrowType(node.type)), "field type");
     return;
   }
-  check(ArrowSchemaSetTypeStruct(element, static_cast<int64_t>(node.fields.size())), "str"
-                                                                                     "uct"
-                                                                                     " sc"
-                                                                                     "hem"
-                                                                                     "a");
+  const auto n = static_cast<int64_t>(node.fields.size());
+  check(ArrowSchemaSetTypeStruct(element, n), "struct schema");
   for(size_t i = 0; i < node.fields.size(); i++)
   {
     setFieldSchema(element->children[i], node.fields[i], false);
@@ -407,7 +428,7 @@ void measure(const Node& node, Reader& reader, size_t& units)
   {
     return;  // elements of no byte (empty structs): nothing to read
   }
-  if(count > reader.size / node.element_min_size)
+  if(count > reader.size() / node.element_min_size)
   {
     fail("payload truncated: the snapshot does not match its schema");
   }
@@ -441,19 +462,15 @@ void measureElement(const Node& node, Reader& reader, size_t& units)
   }
 }
 
-struct AppendContext
-{
-  std::string scratch;  // repaired text
-};
-
+/// `scratch` holds repaired text.
 void appendElement(const Node& node, ArrowArray* array, Reader& reader,
-                   AppendContext& context);
+                   std::string& scratch);
 
-void append(const Node& node, ArrowArray* array, Reader& reader, AppendContext& context)
+void append(const Node& node, ArrowArray* array, Reader& reader, std::string& scratch)
 {
   if(node.shape == Node::Shape::Scalar)
   {
-    appendElement(node, array, reader, context);
+    appendElement(node, array, reader, scratch);
     return;
   }
   const uint32_t count = elementCount(node, reader);
@@ -466,14 +483,14 @@ void append(const Node& node, ArrowArray* array, Reader& reader, AppendContext& 
   {
     for(uint32_t i = 0; i < count; i++)
     {
-      appendElement(node, element, reader, context);
+      appendElement(node, element, reader, scratch);
     }
   }
   check(ArrowArrayFinishElement(array), "append");
 }
 
 void appendElement(const Node& node, ArrowArray* array, Reader& reader,
-                   AppendContext& context)
+                   std::string& scratch)
 {
   ArrowErrorCode code = NANOARROW_OK;
   switch(node.type)
@@ -515,9 +532,9 @@ void appendElement(const Node& node, ArrowArray* array, Reader& reader,
     case BasicType::STRING: {
       const uint32_t size = reader.read<uint32_t>();
       reader.need(size);
-      const std::string_view raw(reinterpret_cast<const char*>(reader.data), size);
+      const std::string_view raw(reinterpret_cast<const char*>(reader.data()), size);
       reader.skip(size);
-      const std::string_view text = validUtf8(raw, context.scratch);
+      const std::string_view text = validUtf8(raw, scratch);
       ArrowStringView view;
       view.data = text.data();
       view.size_bytes = static_cast<int64_t>(text.size());
@@ -527,7 +544,7 @@ void appendElement(const Node& node, ArrowArray* array, Reader& reader,
     case BasicType::OTHER:
       for(size_t i = 0; i < node.fields.size(); i++)
       {
-        append(node.fields[i], array->children[i], reader, context);
+        append(node.fields[i], array->children[i], reader, scratch);
       }
       code = ArrowArrayFinishElement(array);
       break;
@@ -570,7 +587,7 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
 {
   struct Channel
   {
-    Schema schema;
+    std::string name;
     std::vector<Node> fields;  // empty if `unsupported`
     std::string unsupported;   // why Arrow cannot represent the channel
     bool unsupported_reported = false;
@@ -598,12 +615,12 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
   std::map<uint64_t, Channel> channels;
   std::set<std::string> used_paths;
   std::vector<std::string> files;
-  AppendContext context;
+  std::string scratch;  // repaired text
   mutable std::mutex mutex;
 
   void initChannel(Channel& channel, const Schema& schema)
   {
-    channel.schema = schema;
+    channel.name = schema.channel_name;
     try
     {
       std::vector<std::string> stack;
@@ -612,10 +629,10 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
         channel.fields.push_back(buildNode(field, schema, stack));
       }
     }
-    catch(const std::runtime_error& e)
+    catch(const Unsupported& e)
     {
       channel.fields.clear();
-      channel.unsupported = e.what() + kPrefix.size();  // the reason, without prefix
+      channel.unsupported = e.what();
       return;
     }
 
@@ -670,6 +687,9 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
         ArrowArrayInitFromSchema(channel.batch.get(), channel.arrow_schema.get(), &error),
         "batch", &error);
     check(ArrowArrayStartAppending(channel.batch.get()), "batch");
+    // The fixed-width buffers of a full batch, at once rather than by doubling.
+    const auto rows = static_cast<int64_t>(max_rows);
+    check(ArrowArrayReserve(channel.batch.get(), rows), "batch");
   }
 
   void dropBatch(Channel& channel)
@@ -700,12 +720,12 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
 
   void openFile(Channel& channel)
   {
-    const std::string path = nextPath(channel.schema.channel_name);
+    const std::string path = nextPath(channel.name);
     used_paths.insert(path);
     channel.file = std::fopen(path.c_str(), "wb");
     if(channel.file == nullptr)
     {
-      fail("cannot open " + path + ": " + std::strerror(errno));
+      fail("cannot open " + path + ": " + details::errnoText(errno));
     }
     files.push_back(path);
 
@@ -723,39 +743,38 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
           "schema", &error);
   }
 
-  /// Writes the end of the file (end-of-stream marker or footer) and closes it.
-  /// Returns the first error, empty if none.
-  std::string closeFile(Channel& channel)
+  /// Writes the end of the file (end-of-stream marker or footer) and closes it, also
+  /// after an error. Throws the first error.
+  void closeFile(Channel& channel)
   {
     if(channel.file == nullptr)
     {
-      return {};
+      return;
     }
-    std::string message;
-    ArrowError error{};
-    // Both formats end the stream with its end-of-stream marker; the file format adds
-    // the footer after it, as the Arrow specification lays a file out.
-    ArrowErrorCode code =
-        ArrowIpcWriterWriteArrayView(channel.writer.get(), nullptr, &error);
-    if(code == NANOARROW_OK && format == Format::File)
-    {
-      code = ArrowIpcWriterFinalizeFile(channel.writer.get(), &error);
-    }
-    if(code != NANOARROW_OK)
-    {
-      message = std::string("closing the file: ") + error.message;
-    }
+    FirstError first;
+    first.run([&] {
+      ArrowError error{};
+      // Both formats end the stream with its end-of-stream marker; the file format
+      // adds the footer after it, as the Arrow specification lays a file out.
+      check(ArrowIpcWriterWriteArrayView(channel.writer.get(), nullptr, &error),
+            "closing the file", &error);
+      if(format == Format::File)
+      {
+        check(ArrowIpcWriterFinalizeFile(channel.writer.get(), &error),
+              "closing the file", &error);
+      }
+    });
     channel.writer.reset();
     const bool write_error = std::ferror(channel.file) != 0;
-    if(std::fclose(channel.file) != 0 || write_error)
-    {
-      if(message.empty())
-      {
-        message = std::string("closing the file: ") + std::strerror(errno);
-      }
-    }
+    const bool close_error = std::fclose(channel.file) != 0;
     channel.file = nullptr;
-    return message;
+    first.run([&] {
+      if(write_error || close_error)
+      {
+        fail("closing the file: " + details::errnoText(errno));
+      }
+    });
+    first.rethrow();
   }
 
   /// Writes the buffered rows as one record batch. On a write error the channel is
@@ -785,14 +804,15 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
       // A crash keeps every batch that reached the file.
       if(std::fflush(channel.file) != 0)
       {
-        fail(std::string("write: ") + std::strerror(errno));
+        fail("write: " + details::errnoText(errno));
       }
       dropBatch(channel);
     }
     catch(const std::runtime_error&)
     {
       dropBatch(channel);
-      (void)closeFile(channel);
+      FirstError ignored;  // the write error is the one to report
+      ignored.run([&] { closeFile(channel); });
       channel.failed = true;
       throw;
     }
@@ -802,52 +822,43 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
   /// error after trying them all.
   void writeBatches(bool only_old)
   {
+    if(only_old && max_age.count() == 0)
+    {
+      return;
+    }
     const auto now = std::chrono::steady_clock::now();
-    std::string first_error;
+    FirstError first;
     for(auto& [hash, channel] : channels)
     {
-      if(channel.rows == 0 ||
-         (only_old && (max_age.count() == 0 || now - channel.first_row < max_age)))
+      if(channel.rows != 0 && (!only_old || now - channel.first_row >= max_age))
       {
-        continue;
-      }
-      try
-      {
-        writeBatch(channel);
-      }
-      catch(const std::runtime_error& e)
-      {
-        if(first_error.empty())
-        {
-          first_error = e.what();
-        }
+        first.run([&] { writeBatch(channel); });
       }
     }
-    if(!first_error.empty())
-    {
-      throw std::runtime_error(first_error);
-    }
+    first.rethrow();
   }
 
   void addRow(Channel& channel, const Snapshot& snapshot)
   {
-    const Schema& schema = channel.schema;
-    if(snapshot.active_mask.size() * 8 < schema.fields.size())
+    const size_t field_count = channel.fields.size();
+    if(snapshot.active_mask.size() * 8 < field_count)
     {
       fail("active mask shorter than the schema");
     }
 
     // First pass: is the payload complete, and how large is the row?
-    Reader reader{ snapshot.payload.data(), snapshot.payload.size() };
+    const SerializeMe::SpanBytesConst payload(snapshot.payload.data(),
+                                              snapshot.payload.size());
+    Reader reader{ payload };
     size_t units = snapshot.payload.size();
-    for(size_t i = 0; i < schema.fields.size(); i++)
+    for(size_t i = 0; i < field_count; i++)
     {
       if(GetBit(snapshot.active_mask, i))
       {
         measure(channel.fields[i], reader, units);
       }
     }
-    if(reader.size != 0)
+    if(reader.size() != 0)
     {
       fail("payload longer than its schema: the snapshot does not match it");
     }
@@ -867,16 +878,16 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
       channel.first_row = std::chrono::steady_clock::now();
     }
     ArrowArray* root = channel.batch.get();
-    reader = Reader{ snapshot.payload.data(), snapshot.payload.size() };
+    reader = Reader{ payload };
     try
     {
       check(ArrowArrayAppendInt(root->children[0], snapshot.timestamp.count()), "append");
-      for(size_t i = 0; i < schema.fields.size(); i++)
+      for(size_t i = 0; i < field_count; i++)
       {
         ArrowArray* column = root->children[i + 1];
         if(GetBit(snapshot.active_mask, i))
         {
-          append(channel.fields[i], column, reader, context);
+          append(channel.fields[i], column, reader, scratch);
         }
         else
         {
@@ -900,27 +911,13 @@ struct DATA_TAMER_ARROW_PRIVATE ArrowIPCSink::Pimpl
 
   void stopAll()
   {
-    std::string first_error;
-    try
-    {
-      writeBatches(false);
-    }
-    catch(const std::runtime_error& e)
-    {
-      first_error = e.what();
-    }
+    FirstError first;
+    first.run([&] { writeBatches(false); });
     for(auto& [hash, channel] : channels)
     {
-      std::string error = closeFile(channel);
-      if(first_error.empty() && !error.empty())
-      {
-        first_error = std::string(kPrefix) + error;
-      }
+      first.run([&] { closeFile(channel); });
     }
-    if(!first_error.empty())
-    {
-      throw std::runtime_error(first_error);
-    }
+    first.rethrow();
   }
 };
 
@@ -1003,43 +1000,24 @@ void ArrowIPCSink::onSnapshot(const SnapshotRef& ref)
     fail("snapshot of an unknown schema");
   }
   auto& channel = it->second;
-  std::string error;
-  if(!channel.unsupported.empty())
-  {
-    if(!channel.unsupported_reported)
+  FirstError first;
+  first.run([&] {
+    if(!channel.unsupported.empty())
     {
-      channel.unsupported_reported = true;
-      error = std::string(kPrefix) + "channel \"" + channel.schema.channel_name +
-              "\" not recorded: " + channel.unsupported;
+      if(!channel.unsupported_reported)
+      {
+        channel.unsupported_reported = true;
+        fail("channel \"" + channel.name + "\" not recorded: " + channel.unsupported);
+      }
     }
-  }
-  else if(!channel.failed)
-  {
-    try
+    else if(!channel.failed)
     {
       _p->addRow(channel, snapshot);
     }
-    catch(const std::runtime_error& e)
-    {
-      error = e.what();
-    }
-  }
+  });
   // Other channels may have waited long enough, also when this row failed.
-  try
-  {
-    _p->writeBatches(true);
-  }
-  catch(const std::runtime_error& e)
-  {
-    if(error.empty())
-    {
-      error = e.what();
-    }
-  }
-  if(!error.empty())
-  {
-    throw std::runtime_error(error);
-  }
+  first.run([&] { _p->writeBatches(true); });
+  first.rethrow();
 }
 
 void ArrowIPCSink::onStop()

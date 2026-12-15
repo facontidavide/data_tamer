@@ -134,11 +134,6 @@ ReadBack readArrow(const std::string& path, ArrowIPCSink::Format format)
   return out;
 }
 
-std::string formatOf(const ArrowSchema* schema)
-{
-  return schema->format;
-}
-
 std::string text(const ArrowArrayView* view, int64_t i)
 {
   const ArrowStringView s = ArrowArrayViewGetStringUnsafe(view, i);
@@ -215,12 +210,12 @@ TEST(ArrowIPCSink, WritesEveryTypeAsArrowColumns)
   for(size_t i = 0; i < expected.size(); i++)
   {
     EXPECT_EQ(s->children[i]->name, expected[i].first);
-    EXPECT_EQ(formatOf(s->children[i]), expected[i].second) << expected[i].first;
+    EXPECT_STREQ(s->children[i]->format, expected[i].second.c_str()) << expected[i].first;
     EXPECT_EQ((s->children[i]->flags & ARROW_FLAG_NULLABLE) != 0, i != 0)
         << expected[i].first;
   }
-  EXPECT_EQ(formatOf(s->children[11]->children[1]), "+l");  // wheel.ticks
-  EXPECT_EQ(formatOf(s->children[12]->children[0]), "+s");  // wheels[] element
+  EXPECT_STREQ(s->children[11]->children[1]->format, "+l");  // wheel.ticks
+  EXPECT_STREQ(s->children[12]->children[0]->format, "+s");  // wheels[] element
   EXPECT_EQ(r.metadata("data_tamer.channel_name"), "robot state");
   EXPECT_EQ(r.metadata("data_tamer.schema_hash"),
             std::to_string(channel->getSchema().hash));

@@ -143,13 +143,8 @@ target_compile_features(datatamer_test PRIVATE cxx_std_20)
 target_include_directories(datatamer_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 if(DATA_TAMER_ARROW)
     # The ArrowIPCSink tests read the files back with nanoarrow's IPC reader. A shared
-    # libdata_tamer hides nanoarrow's symbols: the test then links its own copy.
-    target_include_directories(datatamer_test SYSTEM PRIVATE
-        $<TARGET_PROPERTY:data_tamer_nanoarrow,INTERFACE_INCLUDE_DIRECTORIES>)
-    get_target_property(_dt_type data_tamer TYPE)
-    if(_dt_type STREQUAL "SHARED_LIBRARY")
-        target_sources(datatamer_test PRIVATE $<TARGET_OBJECTS:data_tamer_nanoarrow>)
-    endif()
+    # libdata_tamer hides nanoarrow's symbols, so the test links its own copy.
+    target_link_libraries(datatamer_test PRIVATE data_tamer_nanoarrow)
 endif()
 
 # SerializeMe's byte-swapping path, built as for a big endian host. It is its own
