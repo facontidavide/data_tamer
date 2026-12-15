@@ -100,18 +100,8 @@ public:
   [[nodiscard]] bool isEnabled() const noexcept DATA_TAMER_NONBLOCKING;
 
 private:
-  static_assert(std::is_copy_constructible_v<T> && std::is_copy_assignable_v<T>, "Publish"
-                                                                                 "edValue"
-                                                                                 "<T> "
-                                                                                 "keeps "
-                                                                                 "three "
-                                                                                 "copies "
-                                                                                 "of T: "
-                                                                                 "it "
-                                                                                 "must "
-                                                                                 "be "
-                                                                                 "copyabl"
-                                                                                 "e");
+  static_assert(std::is_copy_constructible_v<T> && std::is_copy_assignable_v<T>,
+                "PublishedValue<T> keeps three copies of T: it must be copyable");
 
   // A buffer of its own cache lines: the writer and the snapshot work on different
   // buffers at the same time.
