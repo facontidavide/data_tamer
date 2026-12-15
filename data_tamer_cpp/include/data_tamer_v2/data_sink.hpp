@@ -91,11 +91,12 @@ private:
  *
  * onStop() and onStart() do nothing by default, and a throw from them is counted too.
  *
- * Keep onSnapshot() short. Every queued or retained SnapshotRef holds a slot of the
- * channel's snapshot pool, which all its sinks share (LogChannel::setPoolCapacity(); by
- * default 8 MiB, from 64 to 1024 slots). A sink that blocks or retains references
- * exhausts the pool, and the samples are then lost for EVERY sink of the channel
- * (SnapshotResult::pool_exhausted). For slow work, copy the snapshot
+ * Keep onSnapshot() short. A sink that falls behind by more than
+ * LogChannel::setPoolCapacity() snapshots (by default 8 MiB of them, from 64 to 1024)
+ * loses the next ones; the other sinks of the channel don't. Do not retain a SnapshotRef
+ * after onSnapshot() returns: it holds a slot of the channel's snapshot pool, which has
+ * none to spare for that, and once they run out the samples are lost for EVERY sink
+ * (SnapshotResult::pool_exhausted). To keep a snapshot, or for slow work, copy it
  * (`Snapshot copy = *ref;`) and hand the copy to a thread of your own.
  *
  * A callback can call the channel's const queries (getSchema(), stats(), ...). A control
@@ -132,9 +133,9 @@ protected:
  * LogChannel::addDataSink() takes. The worker is stopped before the sink is destroyed,
  * so a callback never runs on a sink being torn down.
  *
- * Each attached channel has its own queue, as large as the channel's pool. A queued
- * snapshot holds a pool slot, so the pool is the only bound and there is no queue size
- * to configure. Snapshots of one channel are delivered in the order they were taken, also
+ * Each attached channel has its own queue, of LogChannel::setPoolCapacity() snapshots.
+ * When it is full the sink loses the next snapshots of that channel, and no other sink
+ * does. Snapshots of one channel are delivered in the order they were taken, also
  * across removeDataSink() and addDataSink(). Snapshots of different channels interleave
  * in no guaranteed order. The queued snapshots of a detached channel are still delivered.
  */
@@ -212,8 +213,8 @@ public:
 
   /// The most snapshots found waiting in one queue, over all channels attached to this
   /// worker (per worker, not per channel). It is a lower bound, and zero before the
-  /// first delivery. A value near the largest pool capacity among those channels means
-  /// the sink nearly exhausted a pool.
+  /// first delivery. A value near the pool capacity of one of those channels means the
+  /// sink nearly lost snapshots, or did.
   [[nodiscard]] uint64_t queueHighWater() const noexcept DATA_TAMER_NONBLOCKING;
 
   /// Everything the worker counts, cumulative over the worker's life (stop() and
@@ -239,7 +240,7 @@ public:
 
 private:
   friend class LogChannel;
-  /// The queue of one channel on this worker; defined in data_sink.cpp.
+  /// The queue of one channel on this worker; defined in src/sink_queue.hpp.
   struct Attachment;
   /// Allocates a queue of `capacity` snapshots. Control path; may throw.
   Attachment* attach(size_t capacity);

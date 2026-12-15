@@ -21,7 +21,8 @@ int main()
   // A value another thread writes: a LoggedValue owns its storage, a scalar is atomic,
   // and it unregisters itself when destroyed.
   auto motor_temperature = channel->createLoggedValue<double>("motor_temperature", 25);
-  // Values that must change together stay plain variables, written in scopedWrite().
+  // Values that must change together: here plain variables, written in scopedWrite().
+  // One struct in a PublishedValue does the same and never delays a snapshot.
   channel->registerValue("positions", &positions);
   channel->registerValue("velocities", &velocities);
   channel->registerValue("efforts", &efforts);

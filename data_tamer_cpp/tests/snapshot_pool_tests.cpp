@@ -1,10 +1,13 @@
-#include "data_tamer_v2/details/snapshot_pool.hpp"
+#include "snapshot_pool.hpp"
 #include "alloc_counter.hpp"
 
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
+#include <new>
+#include <set>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -32,7 +35,7 @@ TEST(SnapshotPool, SlotsArePreallocated)
   ASSERT_EQ(pool->inUse(), 0u);
 }
 
-TEST(SnapshotPool, AcquireExhaustsAndCounts)
+TEST(SnapshotPool, AcquireReturnsNullWhenEverySlotIsInUse)
 {
   auto pool = makePool(2);
   PoolSlot* a = pool->tryAcquire();
@@ -41,22 +44,103 @@ TEST(SnapshotPool, AcquireExhaustsAndCounts)
   ASSERT_NE(b, nullptr);
   ASSERT_NE(a, b);
   ASSERT_EQ(pool->tryAcquire(), nullptr);
-  ASSERT_EQ(pool->exhausted(), 1u);
   SnapshotPool::release(a);
   ASSERT_EQ(pool->tryAcquire(), a);
 }
 
-TEST(SnapshotPool, AcquireIsRoundRobin)
+// The slot most likely to be in the cache, also with many free ones.
+TEST(SnapshotPool, AcquireTakesTheSlotReleasedLast)
 {
   auto pool = makePool(3);
-  PoolSlot* first = pool->tryAcquire();
-  SnapshotPool::release(first);
-  PoolSlot* second = pool->tryAcquire();
-  // a freed slot is not immediately reused when others are free: the scan
-  // continues from the last index, spreading wear and keeping recently
-  // released slots readable a little longer for slow sinks.
-  ASSERT_NE(second, first);
-  SnapshotPool::release(second);
+  PoolSlot* a = pool->tryAcquire();
+  PoolSlot* b = pool->tryAcquire();
+  SnapshotPool::release(a);
+  SnapshotPool::release(b);
+  EXPECT_EQ(pool->tryAcquire(), b);
+  EXPECT_EQ(pool->tryAcquire(), a);
+  EXPECT_NE(pool->tryAcquire(), nullptr);
+  EXPECT_EQ(pool->tryAcquire(), nullptr);
+}
+
+TEST(SnapshotPool, ReserveAddsSlotsAndKeepsThoseInUse)
+{
+  auto pool = makePool(2);
+  std::set<PoolSlot*> slots = { pool->tryAcquire(), pool->tryAcquire() };
+  (*slots.begin())->snapshot.payload.assign(3, 7);
+  pool->reserve(2);  // nothing to add
+  EXPECT_EQ(pool->capacity(), 2u);
+  EXPECT_EQ(pool->tryAcquire(), nullptr);
+
+  pool->reserve(5);
+  EXPECT_EQ(pool->capacity(), 5u);
+  EXPECT_EQ(pool->inUse(), 2u);
+  EXPECT_EQ((*slots.begin())->snapshot.payload.size(), 3u);
+  for(int i = 0; i < 3; ++i)
+  {
+    PoolSlot* added = pool->tryAcquire();
+    ASSERT_NE(added, nullptr);
+    EXPECT_GE(added->snapshot.payload.capacity(), 256u);
+    EXPECT_EQ(added->snapshot.active_mask.size(), 2u);
+    EXPECT_TRUE(slots.insert(added).second);
+  }
+  EXPECT_EQ(pool->tryAcquire(), nullptr);
+}
+
+// A worker can be preempted inside release(), after it dropped the last reference and
+// before the slot is free again. LogChannel adds inUse() to what the attached sinks need
+// when a sink replaces one whose worker still holds slots: these must be counted.
+TEST(SnapshotPool, SlotsHalfwayThroughReleaseAreInUse)
+{
+  constexpr size_t kNeeded = 3;
+  auto pool = makePool(kNeeded);
+  std::vector<PoolSlot*> releasing;
+  for(size_t i = 0; i < kNeeded; ++i)
+  {
+    releasing.push_back(pool->tryAcquire());
+    ASSERT_NE(releasing.back(), nullptr);
+    releasing.back()->refs.store(0);  // the first half of release()
+  }
+  EXPECT_EQ(pool->inUse(), kNeeded);
+
+  pool->reserve(kNeeded + pool->inUse());
+  for(size_t i = 0; i < kNeeded; ++i)
+  {
+    EXPECT_NE(pool->tryAcquire(), nullptr) << "slot " << i;
+  }
+  EXPECT_EQ(pool->tryAcquire(), nullptr);
+
+  for(PoolSlot* slot : releasing)
+  {
+    slot->refs.store(1);
+    SnapshotPool::release(slot);  // both halves
+  }
+  EXPECT_EQ(pool->inUse(), kNeeded);
+}
+
+// A failed allocation leaves the pool as it was, whichever one it is.
+TEST(SnapshotPool, ReserveThatThrowsChangesNothing)
+{
+  auto pool = makePool(1);
+  bool grown = false;
+  for(long nth = 1; !grown; ++nth)
+  {
+    AllocCounter::FailNth fail(nth);
+    try
+    {
+      pool->reserve(3);
+      grown = true;
+    }
+    catch(const std::bad_alloc&)
+    {
+      fail.disarm();
+      ASSERT_EQ(pool->capacity(), 1u) << "allocation " << nth;
+      PoolSlot* only = pool->tryAcquire();
+      ASSERT_NE(only, nullptr);
+      ASSERT_EQ(pool->tryAcquire(), nullptr) << "allocation " << nth;
+      SnapshotPool::release(only);
+    }
+  }
+  EXPECT_EQ(pool->capacity(), 3u);
 }
 
 TEST(SnapshotPool, AcquireDoesNotAllocate)
@@ -209,7 +293,7 @@ TEST(SnapshotPool, ProducerAndConsumersUnderContention)
   }
   ASSERT_EQ(consumed.load(), produced * kConsumers);
   ASSERT_EQ(pool->inUse(), 0u);
-  ASSERT_EQ(pool->exhausted(), uint64_t(dropped));
+  ASSERT_EQ(produced + dropped, kRounds);
 }
 
 TEST(SnapshotPool, ParentPinsSlotBetweenCompletedAndPendingFanout)

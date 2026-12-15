@@ -23,6 +23,22 @@ Unreleased
   several values. Recorded exactly like a registered ``T``: no change to the schema or
   the wire format. ABI: additions only (the class, ``LogChannel::setValueSource()``,
   ``ValuePtr::rebind()``); binaries built against 2.0 or 2.1 keep working.
+* A slow or stalled sink no longer costs the other sinks of its channel a snapshot. The
+  pool used to be shared, so a sink that held every slot made all of them lose snapshots
+  with ``pool_exhausted``. Now ``setPoolCapacity()`` is how many snapshots *each* sink may
+  have queued, with slots of its own: past that only the stalled sink loses them, counted
+  in its ``stats().dropped_by_sink``, and the result is ``partial``. ``pool_exhausted``
+  means that no sink had room. With one sink nothing changes. The default capacity is
+  what it was, the snapshots that fit in 8 MiB, from 64 to 1024, but for each sink: the
+  memory of a channel grows with the number of its sinks, and ``setPoolCapacity()``
+  lowers it. The change is in the library: binaries built against 2.0 or 2.1 get it
+  without a rebuild.
+* Taking a snapshot finds a free slot in constant time, and no longer reads every slot
+  when there is none. ``details/snapshot_pool.hpp``, which no public header includes, is
+  no longer installed, and the layout of ``SnapshotPool`` and ``PoolSlot`` changed. A
+  binary built against 2.0 or 2.1 that included that header and made a ``SnapshotPool``
+  of its own crashes with this library: rebuild it without the header. Binaries that do
+  not include it are not affected.
 
 2.1.0 (2026-11-13)
 ------------------

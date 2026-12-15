@@ -171,16 +171,17 @@ TEST(ChannelStats, ExistingCountersKeepTheirMeaning)
 {
   auto channel = LogChannel::create("stats");
   auto value = channel->createLoggedValue<std::vector<double>>("value", { 1.0 });
-  channel->setPoolCapacity(2);
+  channel->setPoolCapacity(3);
   channel->setPayloadCapacity(256);
   auto sink = manual<CountingSink>();
   channel->addDataSink(sink);
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   value->set(std::vector<double>(1024, 3.0));
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);  // grows the second slot
+  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);  // not the third
+  value->set({ 1.0 });
+  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
   ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::pool_exhausted);
-  sink.drain();
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);
   const auto stats = channel->stats();
   EXPECT_EQ(stats.pool_exhausted, channel->poolExhausted());
   EXPECT_EQ(stats.pool_exhausted, 1u);
@@ -190,8 +191,8 @@ TEST(ChannelStats, ExistingCountersKeepTheirMeaning)
   EXPECT_EQ(stats.dropped_oversize, 1u);
   EXPECT_EQ(stats.write_lock_contended, channel->writeLockContended());
   EXPECT_EQ(stats.write_lock_wait_max_ns, channel->writeLockWaitMaxNs());
-  EXPECT_EQ(stats.attempts, 4u);
-  EXPECT_EQ(stats.accepted, 2u);
+  EXPECT_EQ(stats.attempts, 5u);
+  EXPECT_EQ(stats.accepted, 3u);
 }
 
 TEST(ChannelStats, DroppedIsCountedPerSink)

@@ -13,6 +13,7 @@
 #include <vector>
 
 using namespace DataTamer2;
+using DataTamerTest::droppedBy;
 
 namespace
 {
@@ -49,9 +50,10 @@ private:
 };
 }  // namespace
 
-// Producers are serialized from the slot to the last push, so every sink receives
-// every accepted snapshot once, in the order the snapshots were serialized: each
-// counter, read under the write mutex, never decreases. Meant for ThreadSanitizer.
+// Producers are serialized from the slot to the last push, so every sink receives every
+// accepted snapshot that it did not drop, once, in the order the snapshots were
+// serialized: each counter, read under the write mutex, never decreases. Meant for
+// ThreadSanitizer.
 TEST(MultiProducer, SeveralThreadsTakeSnapshotsOfOneChannel)
 {
   constexpr int kSnapshotsPerThread = 20000;
@@ -64,9 +66,10 @@ TEST(MultiProducer, SeveralThreadsTakeSnapshotsOfOneChannel)
   DataTamerTest::Attached<OrderSink> first, second;
   channel->addDataSink(first);
   channel->addDataSink(second);
+  channel->setPoolCapacity(4);  // each sink falls behind now and then
   channel->startLogging();
 
-  std::array<uint64_t, kProducers> accepted{};
+  std::array<uint64_t, kProducers> taken{};  // by one sink at least
   std::vector<std::thread> producers;
   for(size_t i = 0; i < kProducers; ++i)
   {
@@ -75,7 +78,7 @@ TEST(MultiProducer, SeveralThreadsTakeSnapshotsOfOneChannel)
       {
         counters[i].fetch_add(1, std::memory_order_relaxed);
         const auto result = n % 2 ? channel->takeSnapshot() : channel->tryTakeSnapshot();
-        accepted[i] += result == SnapshotResult::ok;
+        taken[i] += accepted(result);
       }
     });
   }
@@ -86,13 +89,13 @@ TEST(MultiProducer, SeveralThreadsTakeSnapshotsOfOneChannel)
   first.worker->stop();  // delivers everything queued
   second.worker->stop();
   uint64_t total = 0;
-  for(const auto count : accepted)
+  for(const auto count : taken)
   {
     total += count;
   }
   EXPECT_GT(total, 0u);
-  EXPECT_EQ(first->delivered, total);
-  EXPECT_EQ(second->delivered, total);
+  EXPECT_EQ(first->delivered + droppedBy(*channel, first), total);
+  EXPECT_EQ(second->delivered + droppedBy(*channel, second), total);
   EXPECT_EQ(first->errors, 0u);
   EXPECT_EQ(second->errors, 0u);
 }

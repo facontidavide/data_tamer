@@ -54,7 +54,7 @@ protected:
     {
       throw std::runtime_error("CSV snapshot does not match its schema");
     }
-    // Return promptly: retaining a SnapshotRef holds a pool slot for ALL sinks.
+    // Return promptly, and do not retain the SnapshotRef: it holds a slot of the pool.
     // These few numeric fields use buffered output, with no per-row flush. For slow
     // storage, copy *snapshot and hand the copy to a separate I/O thread instead.
   }

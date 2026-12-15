@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -32 640 552" width="640" height="552" role="img" aria-labelledby="title desc">
+  <title id="title">A snapshot while a writer is paused and a sink is stalled</title>
+  <desc id="desc">The writer thread is paused halfway through writing a PublishedValue. It holds no lock, so the snapshot thread takes the channel lock at once and reads the last complete value. The stalled MCAPSink holds five of the sixteen buffers. The snapshot goes into a free one, and ROS2PublisherSink and MCAPRingSink get it. Only MCAPSink misses it, and the call returns partial. The two threads can be the same one, and usually should be: then plain variables are enough.</desc>
+  <style>
+    svg { --bg: #fff; --ink: #1f2328; --soft: #59636e; --line: #c3c9d1; --blue: #1d2bd8; --blue-bg: #e7e9fd; --red: #cf3b23; --red-bg: #fde6e1 }
+    @media (prefers-color-scheme: dark) {
+      svg { --bg: #0d1117; --ink: #e6edf3; --soft: #9198a1; --line: #3d444d; --blue: #8b94ff; --blue-bg: #1c214d; --red: #ff7a63; --red-bg: #3a1a17 }
+    }
+    text { font: 13px -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink); text-anchor: middle }
+    text[text-anchor=start] { text-anchor: start } text[text-anchor=end] { text-anchor: end }
+    .b { font-weight: 600 } .t { font-size: 11.5px } .s { fill: var(--soft) } .blue { fill: var(--blue) } .red { fill: var(--red) }
+    rect { fill: none; stroke: var(--line); stroke-width: 1.5 }
+    .bg { fill: var(--bg); stroke: none }
+    .new { stroke: var(--blue); fill: var(--blue-bg) } .stalled { stroke: var(--red); fill: var(--red-bg) }
+    .held { fill: var(--red); stroke: var(--red) } .snap { fill: var(--blue); stroke: var(--blue) }
+    .free { stroke: var(--soft); stroke-width: 1; stroke-dasharray: 3 3 } .frame { stroke-dasharray: 6 5 }
+    line { stroke-width: 2 } .dash { stroke-dasharray: 5 4 }
+    .grey { stroke: var(--soft) } .blueline { stroke: var(--blue) } .redline { stroke: var(--red) }
+    marker path { stroke: none } #grey path { fill: var(--soft) } #blueline path { fill: var(--blue) } #redline path { fill: var(--red) }
+  </style>
+  <defs>
+    <marker id="grey" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z"/></marker>
+    <marker id="blueline" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z"/></marker>
+    <marker id="redline" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z"/></marker>
+  </defs>
+  <rect class="bg" y="-32" width="640" height="552"/>
+  <!-- Threads -->
+  <rect class="frame" x="8" y="-22" width="624" height="102" rx="12"/>
+  <text x="320" y="-5" class="s">These can be the same thread, and usually should be: then plain variables are enough</text>
+  <rect class="box" x="20" y="20" width="250" height="50" rx="7"/>
+  <text x="145" y="41" class="b">Writer thread</text>
+  <text x="145" y="59" class="s">paused halfway through a write</text>
+  <rect class="box" x="370" y="20" width="250" height="50" rx="7"/>
+  <text x="495" y="41" class="b">Snapshot thread</text>
+  <text x="495" y="59" class="s">takes a snapshot</text>
+  <!-- PublishedValue and channel lock -->
+  <rect class="box" x="20" y="118" width="78" height="40" rx="7"/>
+  <text x="59" y="142" class="t">being written</text>
+  <rect class="box new" x="106" y="118" width="78" height="40" rx="7"/>
+  <text x="145" y="142" class="blue t">latest</text>
+  <rect class="box" x="192" y="118" width="78" height="40" rx="7"/>
+  <text x="231" y="142" class="t">being read</text>
+  <text x="145" y="178" class="blue">PublishedValue: three copies, no lock</text>
+  <rect class="box new" x="370" y="118" width="250" height="40" rx="7"/>
+  <text x="495" y="142" class="b">Channel lock: free</text>
+  <line class="grey" x1="59" y1="70" x2="59" y2="112" marker-end="url(#grey)"/>
+  <text x="68" y="96" class="s" text-anchor="start">set()</text>
+  <line class="blueline" x1="495" y1="70" x2="495" y2="112" marker-end="url(#blueline)"/>
+  <text x="504" y="96" class="blue" text-anchor="start">takes it at once</text>
+  <line class="blueline" x1="276" y1="138" x2="363" y2="138" marker-end="url(#blueline)"/>
+  <text x="320" y="129" class="blue t">last complete</text>
+  <!-- Buffers: setPoolCapacity(4) and three sinks give 3 x (4 + 1) + 1 = 16 -->
+  <text x="20" y="222" class="b" text-anchor="start">Buffers</text>
+  <text x="82" y="222" class="s" text-anchor="start">enough for all the queues to be full</text>
+  <rect class="held" x="20" y="234" width="33" height="33" rx="5"/>
+  <rect class="held" x="57.8" y="234" width="33" height="33" rx="5"/>
+  <rect class="held" x="95.6" y="234" width="33" height="33" rx="5"/>
+  <rect class="held" x="133.4" y="234" width="33" height="33" rx="5"/>
+  <rect class="held" x="171.2" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="209" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="246.8" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="284.6" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="322.4" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="360.2" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="398" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="435.8" y="234" width="33" height="33" rx="5"/>
+  <rect class="snap" x="473.6" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="511.4" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="549.2" y="234" width="33" height="33" rx="5"/>
+  <rect class="free" x="587" y="234" width="33" height="33" rx="5"/>
+  <line class="blueline" x1="490.1" y1="158" x2="490.1" y2="228" marker-end="url(#blueline)"/>
+  <text x="499.6" y="198" class="blue" text-anchor="start">takes a free one</text>
+  <!-- Queues and sinks -->
+  <text x="20" y="312" class="b" text-anchor="start">Queues</text>
+  <text x="82" y="312" class="s" text-anchor="start">one per sink, no lock</text>
+  <rect class="held" x="20" y="326" width="42" height="22" rx="4"/>
+  <rect class="held" x="66" y="326" width="42" height="22" rx="4"/>
+  <rect class="held" x="112" y="326" width="42" height="22" rx="4"/>
+  <rect class="held" x="158" y="326" width="42" height="22" rx="4"/>
+  <line class="redline dash" x1="110" y1="352" x2="110" y2="380" marker-end="url(#redline)"/>
+  <rect class="box stalled" x="20" y="386" width="180" height="50" rx="7"/>
+  <text x="110" y="407" class="b">MCAPSink</text>
+  <text x="110" y="425" class="red">disk stalled, holds 1 more</text>
+  <text x="110" y="462" class="red b">misses this snapshot</text>
+  <rect class="snap" x="230" y="326" width="42" height="22" rx="4"/>
+  <rect class="free" x="276" y="326" width="42" height="22" rx="4"/>
+  <rect class="free" x="322" y="326" width="42" height="22" rx="4"/>
+  <rect class="free" x="368" y="326" width="42" height="22" rx="4"/>
+  <line class="grey" x1="320" y1="352" x2="320" y2="380" marker-end="url(#grey)"/>
+  <rect class="box" x="230" y="386" width="180" height="50" rx="7"/>
+  <text x="320" y="407" class="b">ROS2PublisherSink</text>
+  <text x="320" y="425" class="s">keeps up</text>
+  <text x="320" y="462" class="blue b">gets it</text>
+  <rect class="snap" x="440" y="326" width="42" height="22" rx="4"/>
+  <rect class="free" x="486" y="326" width="42" height="22" rx="4"/>
+  <rect class="free" x="532" y="326" width="42" height="22" rx="4"/>
+  <rect class="free" x="578" y="326" width="42" height="22" rx="4"/>
+  <line class="grey" x1="530" y1="352" x2="530" y2="380" marker-end="url(#grey)"/>
+  <rect class="box" x="440" y="386" width="180" height="50" rx="7"/>
+  <text x="530" y="407" class="b">MCAPRingSink</text>
+  <text x="530" y="425" class="s">keeps up</text>
+  <text x="530" y="462" class="blue b">gets it</text>
+  <line class="blueline" x1="483.6" y1="267" x2="255" y2="322" marker-end="url(#blueline)"/>
+  <line class="blueline" x1="487.6" y1="267" x2="464" y2="321" marker-end="url(#blueline)"/>
+  <!-- Legend -->
+  <rect class="held" x="20" y="488" width="16" height="12" rx="3"/>
+  <text x="43" y="499" class="s" text-anchor="start">held by the stalled sink</text>
+  <rect class="snap" x="206" y="488" width="16" height="12" rx="3"/>
+  <text x="229" y="499" class="s" text-anchor="start">the new snapshot</text>
+  <rect class="free" x="346" y="488" width="16" height="12" rx="3"/>
+  <text x="369" y="499" class="s" text-anchor="start">free</text>
+  <text x="620" y="499" text-anchor="end">The call returns <tspan class="b">partial</tspan></text>
+</svg>

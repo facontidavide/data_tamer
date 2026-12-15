@@ -76,14 +76,14 @@ flowchart LR
 - `LogChannel` (`data_tamer_v2/channel.hpp`) holds pointers to registered variables. It
   reads them only when you take a snapshot. One channel is one schema and one rate: use
   several channels for several loops or rates.
-- `startLogging()` freezes the schema, allocates a pool of snapshot slots plus one queue per
-  attached sink, as long as the pool, and announces the schema to every attached sink
-  (`DataSink::onSchema()`).
+- `startLogging()` freezes the schema, allocates one queue per attached sink and a pool of
+  snapshot slots large enough to fill them all, and announces the schema to every attached
+  sink (`DataSink::onSchema()`).
 - `takeSnapshot()` or `tryTakeSnapshot()` serializes every enabled value into a free pool
   slot and pushes a reference (`SnapshotRef`) into the channel's queue on each attached
-  sink. The slot returns to the pool when the last sink releases its reference. A queued
-  reference holds a slot, so a queue can't fill while the pool has a free slot: the pool
-  is the only bound.
+  sink. The slot returns to the pool when the last sink releases its reference. Each queue
+  holds `setPoolCapacity()` references. A sink whose queue is full loses the snapshot, and
+  the others still get it: no sink can take the slots of another.
 - `SinkWorker` (`data_tamer_v2/data_sink.hpp`) owns one `DataSink`, the queues of the
   channels attached to it and the thread that calls `onSnapshot()`. Channels take sinks
   as `std::shared_ptr<SinkWorker>`. `SinkWorkerOf<T>`, what the `create()` helpers return,
@@ -274,8 +274,8 @@ registration throws `std::runtime_error`. Rules:
   outgrows its capacity: on a real-time thread `reserve()` it beforehand, or assign a
   `std::string_view` of storage that outlives the registration (a string literal). The
   snapshot reads through a `std::string_view`: its characters must stay valid.
-- A text written by a thread other than the snapshot thread is written inside
-  `scopedWrite()`, as a vector is.
+- A text written by a thread other than the snapshot thread is a
+  `PublishedValue<std::string>`, or is written inside `scopedWrite()`, as a vector is.
 
 ### Names
 
@@ -523,11 +523,14 @@ Call `channel->startLogging()` once, after registration and before the loop, on 
 real-time thread. It:
 
 - freezes the schema;
-- allocates the snapshot pool: `setPoolCapacity()` slots (by default as many as fit in
-  8 MiB, from 64 to 1024: see [Snapshot pool](#snapshot-pool-per-channel)), each reserving the
-  payload bytes described in [Payload capacity](#payload-capacity-per-slot);
-- allocates, for each attached sink, a queue holding as many references as the pool has
-  slots (24 bytes each). A sink attached later gets its queue in `addDataSink()`;
+- allocates, for each attached sink, a queue of `setPoolCapacity()` references (24 bytes
+  each; by default as many as there are slots in 8 MiB, from 64 to 1024: see
+  [Snapshot pool](#snapshot-pool-per-channel));
+- allocates the snapshot pool: for each attached sink, the slots that fill its queue and
+  one for the snapshot inside its `onSnapshot()`, plus one for the snapshot being taken.
+  Each slot reserves the payload bytes described in
+  [Payload capacity](#payload-capacity-per-slot). A sink attached later gets its queue
+  and its slots in `addDataSink()`, which allocates them;
 - calls `onSchema()` of every attached sink on the calling thread. `MCAPSink` registers
   the MCAP channel, and `ROS2PublisherSink` publishes the schema catalog over DDS.
 
@@ -586,11 +589,11 @@ wait. `accepted(result)` (`channel.hpp`, `constexpr`, real-time safe) is true fo
 | Result | Meaning | What to do |
 |---|---|---|
 | `ok` | Captured and queued by every sink. | Nothing. |
-| `partial` | Captured, but some sinks refused it because their `SinkWorker` is stopped. | Check `stats().dropped_by_sink`; `start()` the worker or detach it. |
-| `rejected` | Captured, but every sink refused it (every worker stopped). | Same as `partial`. |
+| `partial` | Captured, but some sinks did not take it: their `SinkWorker` is stopped, or they have fallen behind by the whole pool capacity. The other sinks got it. | Check `stats().dropped_by_sink`; `start()` the worker or detach it, or raise `setPoolCapacity()` or fix the slow sink. |
+| `rejected` | Captured, but no sink took it: every worker is stopped, or some are and the others have fallen behind by the whole pool capacity. | Same as `partial`. |
 | `no_sinks` | No sink attached; nothing captured. Before `startLogging()` the schema stays open. | Attach a sink. |
 | `start_failed` | `tryTakeSnapshot()` called `startLogging()`, which threw (a sink's `onSchema()`, an allocation, a call from a sink callback); nothing captured. `takeSnapshot()` throws instead. | Fix the cause; the next call retries. |
-| `pool_exhausted` | Sinks still hold every pool slot; the sample is lost for every sink. | Raise `setPoolCapacity()`, or fix the slow sink. |
+| `pool_exhausted` | Every attached sink has fallen behind by the whole pool capacity, or sinks kept `SnapshotRef`s past `onSnapshot()` until no slot was left; the sample is lost for every sink, and no value was read. | Raise `setPoolCapacity()`, or fix the slow sinks; copy a snapshot instead of keeping its reference. |
 | `oversize` | `tryTakeSnapshot()`: the payload outgrew the slot. | Raise `setPayloadCapacity()`. |
 | `blocked` | `tryTakeSnapshot()`: a writer or another snapshot held the write mutex past the spin budget. Either variant: the calling thread holds it. | Publish the value with `createPublishedValue()`, which takes no mutex. Otherwise shorten `scopedWrite()` scopes and pointer guards; release them before a snapshot. |
 | `serialize_failed` | `tryTakeSnapshot()`: a serializer threw; nothing captured. A `CustomSerializer` or a type's `define()`/`TypeDefinition()` failed, or another thread changed a container without `scopedWrite()` (a data race, which can also crash). | Make the serializer not throw; write such variables inside `scopedWrite()`. |
@@ -645,7 +648,7 @@ Through a plain `SinkWorker`, `sink()` is the `DataSink&` and `worker->as<T>()` 
 - `std::make_shared<SinkWorkerOf<T>>(std::make_unique<T>(...), SinkWorker::Delivery::Manual)`
   builds a worker by hand, to choose `Delivery::Manual` (no thread: you call `drain()`),
   and keeps the typed `sink()`; `SinkWorker(std::unique_ptr<DataSink>, Delivery)` is the
-  untyped form. There is no queue size to set.
+  untyped form. The queue length is the `setPoolCapacity()` of each attached channel.
 
 ### Shutdown
 
@@ -728,10 +731,10 @@ using namespace std::chrono_literals;
 auto& registry = DataTamer2::ChannelsRegistry::Global();
 DataTamer2::ChannelDefaults defaults;
 defaults.pool_stall_tolerance = 2s;   // absorb a 2 s sink stall ...
-defaults.pool_snapshot_period = 1ms;  // ... at 1 kHz: 2000 slots
+defaults.pool_snapshot_period = 1ms;  // ... at 1 kHz: 2000 snapshots per sink
 registry.setChannelDefaults(defaults);
 registry.addDefaultSink(DataTamer2::MCAPSink::create("run.mcap"));
-auto channel = registry.getChannel("controller");  // 2000 slots, MCAP attached
+auto channel = registry.getChannel("controller");  // 2000 per sink, MCAP attached
 // ... register, startLogging(), log ...
 registry.shutdown();  // run.mcap is complete
 ```
@@ -986,11 +989,15 @@ Derive from `DataTamer2::DataSink` and implement the two protected callbacks, pl
 - The `DataSink` vtable is frozen for 2.x: do not expect new virtual functions in a
   minor release.
 - Throw to report a failure: the worker counts it in `errors()` and goes on.
-- Keep `onSnapshot()` short. Every queued or retained `SnapshotRef` holds a pool slot
-  shared by all sinks of the channel. A slow sink exhausts the pool and makes every sink
-  of the channel lose samples (`pool_exhausted`).
-- For slow work (network, disk, batching), copy with `Snapshot copy = *ref;`, hand the
-  copy to your own thread and return.
+- Keep `onSnapshot()` short. A sink that falls behind by more than `setPoolCapacity()`
+  snapshots loses the next ones; the other sinks of the channel don't. The result is
+  `partial`, counted in `stats().dropped_by_sink`, or `pool_exhausted` when no sink had
+  room (always, with a single sink).
+- Do not retain a `SnapshotRef` after `onSnapshot()` returns (`ref.clone()`): it holds a
+  slot of the pool, which has none to spare for that. Once they run out, every sink of the
+  channel loses samples (`pool_exhausted`).
+- To keep a snapshot, or for slow work (network, disk, batching), copy with
+  `Snapshot copy = *ref;`, hand the copy to your own thread and return.
 - Callbacks may call the channel's const queries (`getSchema()`, `stats()`). A control
   operation that would wait for a callback of the sink's own worker throws
   `std::logic_error` from that callback and changes nothing, instead of deadlocking:
@@ -1089,28 +1096,28 @@ by argument-dependent lookup) returns the `DataTamerParser::SnapshotView` for
 ## Sizing for real time
 
 Two bounded resources sit between the loop and the sinks. When one runs out, the
-snapshot is dropped and counted; nothing blocks. The queues between a channel and its
-sinks are sized from the pool and never fill.
+snapshot is dropped and counted; nothing blocks.
 
 ### Snapshot pool (per channel)
 
-Every snapshot queued in any sink, or retained by one, holds a slot. By default the pool
-has as many slots as fit in 8 MiB (`SnapshotPool::kDefaultBytes`), at least 64 and at
-most 1024 (`SnapshotPool::defaultCapacity()`, from the slot's payload reservation): one
-second at 1 kHz for a payload under 8 KB, 256 ms for 32 KB. Most programs keep it. The
-cap keeps a refused `tryTakeSnapshot()` short, because it reads every slot (about 7 us
-with 1024 slots and cold caches). For a sink that stalls longer, size the pool in time,
+The pool capacity is how many snapshots each attached sink may have queued: how far it may
+fall behind before it loses some. Every sink has that many for itself, whatever the others
+do. By default they are as many as fit in 8 MiB, from the payload bytes each slot reserves,
+at least 64 and at most 1024. At 1 kHz that is 1 s for a payload of up to 8 KB and 250 ms
+for 32 KB. Most programs keep it. For a sink that stalls longer, size the pool in time,
 before `startLogging()`:
 
 ```cpp
-channel->setPoolCapacity(2s, 1ms);  // ceil(2 s / 1 ms) = 2000 slots
+channel->setPoolCapacity(2s, 1ms);  // ceil(2 s / 1 ms) = 2000 snapshots per sink
 ```
 
 `setPoolCapacity(stall_tolerance, snapshot_period)` takes the longest sink stall you
 accept (an MCAP disk flush can take 200 ms) and the snapshot period, and sets
-`ceil(stall_tolerance / snapshot_period)` slots. Both must be positive.
+`ceil(stall_tolerance / snapshot_period)` snapshots per sink. Both must be positive.
 `setPoolCapacity(count)` sets the count directly. Memory is about
-`pool slots x (slot bytes + 24 x attached sinks)`.
+`attached sinks x capacity x (payload bytes + 170)`. It is allocated by `startLogging()`,
+and by `addDataSink()` for a sink attached later; `removeDataSink()` keeps the slots for
+the next sink.
 
 ### Payload capacity (per slot)
 
@@ -1144,12 +1151,12 @@ copyable.
 |---|---|
 | `attempts` | Every `takeSnapshot()` and `tryTakeSnapshot()` call, whatever it returned |
 | `accepted` | Snapshots at least one sink took: the results `ok` and `partial` |
-| `pool_exhausted` | `pool_exhausted` results (the pool, not a queue, is the bound) |
+| `pool_exhausted` | `pool_exhausted` results: no sink had room, or kept `SnapshotRef`s held every slot. When only some sinks had no room, see `dropped_by_sink` |
 | `dropped_oversize` | `oversize` results of `tryTakeSnapshot()` |
 | `serialize_failures` | `serialize_failed` results of `tryTakeSnapshot()` |
 | `payload_reallocations` | Slots `takeSnapshot()` had to grow |
 | `write_lock_contended`, `write_lock_wait_max_ns` | `blocked` results, those of a snapshot inside the caller's own `scopedWrite()` or guard included, and slow `takeSnapshot()` calls; the longest wait |
-| `dropped_by_sink` | One `{sink, dropped}` entry per sink attached at the read, in no promised order: publications it refused because its worker is stopped. `sink` is the worker's address, only to tell entries apart (a removed worker's address can be reused by a new one) |
+| `dropped_by_sink` | One `{sink, dropped}` entry per sink attached at the read, in no promised order: snapshots it did not take because its worker is stopped or it had fallen behind by the whole pool capacity (the `pool_exhausted` ones, lost for every sink, are not in it). `sink` is the worker's address, only to tell entries apart (a removed worker's address can be reused by a new one) |
 
 `attempts - accepted` is what the channel did not hand to any sink. The rate that matters
 for a control loop is `(attempts - accepted) / attempts` over a window: take two reads and
@@ -1165,11 +1172,11 @@ nine results.
 |---|---|
 | `delivered` | `onSnapshot()` calls that returned |
 | `errors`, `last_error` | `onSnapshot()`, `onStop()` and `onStart()` calls that threw, and the last message |
-| `queue_high_water` | Per worker, across all the channels attached to it: the most snapshots found waiting in one queue. A lower bound. Near the largest pool capacity among those channels means the sink nearly exhausted a pool |
+| `queue_high_water` | Per worker, across all the channels attached to it: the most snapshots found waiting in one queue. A lower bound. Near the pool capacity of one of those channels means the sink nearly lost snapshots, or did |
 
 | Symptom | Where to look |
 |---|---|
-| Samples lost to a full pool | `stats().pool_exhausted`; raise `setPoolCapacity()` or fix the slow sink (`queue_high_water` shows how close it came) |
+| A slow sink lost samples | `stats().dropped_by_sink`, plus `stats().pool_exhausted` for those that every sink lost; raise `setPoolCapacity()` or fix the sink (`queue_high_water` shows how close it came) |
 | Samples lost to an outgrown slot | `stats().dropped_oversize`, `stats().payload_reallocations` |
 | Writers delayed snapshots | `stats().write_lock_contended`, `stats().write_lock_wait_max_ns` |
 | A stopped worker refused snapshots | `stats().dropped_by_sink` |
@@ -1345,8 +1352,9 @@ with another standard library (`docs/wire_format.md`, section 5).
       loop then allocates and runs sink callbacks (a DDS write for ROS 2).
 - [ ] Used `takeSnapshot()` on a real-time thread: use `tryTakeSnapshot()`.
 - [ ] Ignored `SnapshotResult` and never read `stats()`: drops stay invisible.
-- [ ] Kept the default pool with a sink that stalls longer than it lasts (1 s at 1 kHz for
-      a payload under 8 KB, less for a larger one).
+- [ ] Kept the default pool with a sink that stalls longer than it lasts (at 1 kHz, 1 s for
+      a payload of up to 8 KB).
+- [ ] Retained a `SnapshotRef` after `onSnapshot()` returned: copy the snapshot.
 - [ ] Did slow work or called a mutating channel API inside `onSnapshot()`.
 - [ ] Set `data_qos` to `KeepAll` for `ROS2PublisherSink` in a robot process: a slow
       subscriber then grows the publisher's memory without bound.
@@ -1360,6 +1368,5 @@ with another standard library (`docs/wire_format.md`, section 5).
 - [ ] Called `requestDump()` just before exit and let the process end without
       `stop()` (or `ChannelsRegistry::shutdown()` or `stopAll()`, or destroying the
       worker): the dump is never written.
-- [ ] Logged strings: the wire format has none.
 - [ ] Called `setEnabled()` with an id that may be stale on a real-time thread: use
       `trySetEnabled()`.

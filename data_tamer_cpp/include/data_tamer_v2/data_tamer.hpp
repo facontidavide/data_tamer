@@ -23,7 +23,7 @@ namespace DataTamer2
  */
 struct ChannelDefaults
 {
-  /// LogChannel::setPoolCapacity(count): pool slots per channel.
+  /// LogChannel::setPoolCapacity(count): snapshots each sink may have queued.
   size_t pool_capacity = 0;
   /// LogChannel::setPoolCapacity(stall_tolerance, snapshot_period): the pool
   /// sized in time. Set both or neither.

@@ -17,7 +17,6 @@
 #include "data_tamer_v2/contrib/SerializeMe.hpp"
 #include "data_tamer_v2/details/abi.hpp"
 #include "data_tamer_v2/details/locked_reference.hpp"
-#include "data_tamer_v2/details/snapshot_pool.hpp"
 #include "data_tamer_v2/sinks/dummy_sink.hpp"
 #include "data_tamer_v2/sinks/mcap_sink.hpp"
 #include "data_tamer_v2/sinks/mcap_encoding.hpp"

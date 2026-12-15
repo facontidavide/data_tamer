@@ -1,5 +1,5 @@
 #include "data_tamer_v2/channel.hpp"
-#include "data_tamer_v2/details/snapshot_pool.hpp"
+#include "snapshot_pool.hpp"
 #include "data_tamer_v2/sinks/mcap_sink.hpp"
 #include "alloc_counter.hpp"
 #include "hang_watchdog.hpp"
@@ -129,12 +129,14 @@ TEST(SinkQueue, PoolExhaustionIsSeparateAndRetainedSlotsAreReusable)
   channel->setPoolCapacity(64);
   std::vector<SnapshotRef> retained;
   sink->callback = [&](const SnapshotRef& ref) { retained.push_back(ref.clone()); };
-  for(int i = 0; i < 64; ++i)
+  // The queue is empty each time: the references the sink keeps use the slots up, those
+  // of a queue, of a callback and of the snapshot being taken.
+  while(channel->takeSnapshot() == SnapshotResult::ok)
   {
-    ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     sink.drain();
+    ASSERT_LE(retained.size(), 66u);
   }
-  EXPECT_NE(channel->takeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(retained.size(), 66u);
   EXPECT_EQ(channel->poolExhausted(), 1u);
   EXPECT_EQ(channel->stats().pool_exhausted, 1u);
   EXPECT_EQ(droppedBy(*channel, sink), 0u);
@@ -645,18 +647,31 @@ TEST(SinkQueue, FastConsumerCannotReleaseParentBeforeSecondFanout)
       received[i].push_back(decoded);
     };
   }
-  size_t accepted = 0;
+  std::vector<uint64_t> by_both;
+  size_t taken = 0;
   for(value = 0; value < 10000; ++value)
   {
-    accepted += channel->takeSnapshot() == SnapshotResult::ok;
+    const auto result = channel->takeSnapshot();
+    taken += accepted(result);
+    if(result == SnapshotResult::ok)
+    {
+      by_both.push_back(value);
+    }
   }
   first.worker->stop();
   second.worker->stop();
-  EXPECT_GT(accepted, 0u);
-  EXPECT_EQ(droppedBy(*channel, first), 0u);
-  EXPECT_EQ(droppedBy(*channel, second), 0u);
-  EXPECT_EQ(received[0].size(), accepted);
-  EXPECT_EQ(received[0], received[1]);
+  EXPECT_FALSE(by_both.empty());
+  // A slot reused while a sink still reads it would show as a value out of order, missing
+  // or repeated.
+  EXPECT_EQ(received[0].size(), taken - droppedBy(*channel, first));
+  EXPECT_EQ(received[1].size(), taken - droppedBy(*channel, second));
+  for(const auto& values : received)
+  {
+    EXPECT_EQ(std::adjacent_find(values.begin(), values.end(), std::greater_equal<>()),
+              values.end());
+    EXPECT_TRUE(
+        std::includes(values.begin(), values.end(), by_both.begin(), by_both.end()));
+  }
 }
 
 // A restart whose file cannot be opened must throw and leave the current
@@ -760,8 +775,8 @@ struct CountingChannels
     return accepted;
   }
 
-  /// Channel `i` accepts exactly `free` snapshots, then finds its pool exhausted.
-  void fillPool(size_t i, size_t free)
+  /// Channel `i` accepts exactly `free` snapshots, then finds its queue on the sink full.
+  void fillQueue(size_t i, size_t free)
   {
     for(size_t n = 0; n < free; ++n)
     {
@@ -792,13 +807,12 @@ struct CountingChannels
 };
 }  // namespace
 
-// The pool is the only bound on what a channel can have in flight to a sink:
-// each channel takes every free slot of its pool, then finds the pool
-// exhausted, never a full queue. Several channels share the worker; every
-// round first moves the queue positions by `pad`, so that the queues wrap at
-// every offset; detaching and attaching again with snapshots still queued
-// changes nothing, and keeps per-channel order.
-TEST(SinkQueue, PoolIsTheOnlyBoundAcrossChannelsRoundsAndReattachment)
+// What a channel can have in flight to a sink is its pool capacity, exactly: never less
+// because a slot is missing. Several channels share the worker; every round first moves
+// the queue positions by `pad`, so that the queues wrap at every offset. Attaching again
+// with snapshots still queued gives a whole queue beside the old one, and keeps
+// per-channel order.
+TEST(SinkQueue, CapacityIsExactAcrossChannelsRoundsAndReattachment)
 {
   constexpr size_t kChannels = 4;
   constexpr size_t kPool = 300;
@@ -822,7 +836,7 @@ TEST(SinkQueue, PoolIsTheOnlyBoundAcrossChannelsRoundsAndReattachment)
       sink.drain();
       for(size_t i = 0; i < kChannels; ++i)
       {
-        counting.fillPool(i, kPool);
+        counting.fillQueue(i, kPool);
         ASSERT_FALSE(testing::Test::HasFatalFailure()) << "pad " << pad;
       }
       sink.drain();
@@ -844,7 +858,7 @@ TEST(SinkQueue, PoolIsTheOnlyBoundAcrossChannelsRoundsAndReattachment)
     }
   }
   // Two channels leave and come back with 100 snapshots queued in the old queue,
-  // which still hold their slots: the pool has 200 free, and so does each queue.
+  // which still hold their slots.
   for(size_t i = 0; i < 2; ++i)
   {
     counting.channels[i]->removeDataSink(sink);
@@ -852,18 +866,17 @@ TEST(SinkQueue, PoolIsTheOnlyBoundAcrossChannelsRoundsAndReattachment)
   }
   for(size_t i = 0; i < kChannels; ++i)
   {
-    counting.fillPool(i, kPool - kQueued);
+    counting.fillQueue(i, i < 2 ? kPool : kPool - kQueued);
   }
   sink.drain();  // the detached queues first, then the new ones
-  const std::vector<uint64_t> whole_pools(kChannels, kPool);
-  counting.verify(whole_pools);
-  // The old queues are gone; the new ones carry a whole pool again.
+  counting.verify({ kQueued + kPool, kQueued + kPool, kPool, kPool });
+  // The old queues are gone; the new ones are empty again.
   for(size_t i = 0; i < kChannels; ++i)
   {
-    counting.fillPool(i, kPool);
+    counting.fillQueue(i, kPool);
   }
   sink.drain();
-  counting.verify(whole_pools);
+  counting.verify(std::vector<uint64_t>(kChannels, kPool));
   for(size_t i = 0; i < kChannels; ++i)
   {
     EXPECT_EQ(droppedBy(*counting.channels[i], sink), 0u);

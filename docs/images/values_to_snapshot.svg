@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 322" width="640" height="322" role="img" aria-labelledby="title desc">
+  <title id="title">How the values of a channel become a snapshot</title>
+  <desc id="desc">A channel has five registered values: position, velocity, target, temperature and samples. Temperature is disabled. The snapshot stores one bit per value, then the bytes of the four enabled values one after the other, in registration order: 8, 8, 16, and a count with 12 bytes. The disabled value takes no bytes. Names are not stored.</desc>
+  <style>
+    svg { --bg: #fff; --ink: #1f2328; --soft: #59636e; --line: #c3c9d1; --blue: #1d2bd8; --blue-bg: #e7e9fd; --red: #cf3b23; --red-bg: #fde6e1 }
+    @media (prefers-color-scheme: dark) {
+      svg { --bg: #0d1117; --ink: #e6edf3; --soft: #9198a1; --line: #3d444d; --blue: #8b94ff; --blue-bg: #1c214d; --red: #ff7a63; --red-bg: #3a1a17 }
+    }
+    text { font: 13px -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink); text-anchor: middle }
+    text[text-anchor=start] { text-anchor: start } text[text-anchor=end] { text-anchor: end }
+    .b { font-weight: 600 } .t { font-size: 11.5px } .s { fill: var(--soft) } .blue { fill: var(--blue) }
+    rect { fill: none; stroke: var(--line); stroke-width: 1.5 }
+    .bg { fill: var(--bg); stroke: none }
+    .new { stroke: var(--blue); fill: var(--blue-bg) }
+    .snap { fill: var(--blue); stroke: var(--blue) }
+    .flow { fill: var(--blue-bg); stroke: none } .off { stroke-dasharray: 4 4 } .code { font-family: ui-monospace, 'DejaVu Sans Mono', monospace; font-size: 12px } .inv { fill: var(--bg); font-weight: 600 }
+  </style>
+  <rect class="bg" width="640" height="322"/>
+  <text x="20" y="24" class="b" text-anchor="start">Channel “arm”</text>
+  <text x="118" y="24" class="s" text-anchor="start">the values you registered, in order</text>
+  <polygon class="flow" points="20,150 132,150 120,218 20,218"/>
+  <polygon class="flow" points="142,150 254,150 220,218 120,218"/>
+  <polygon class="flow" points="264,150 376,150 420,218 220,218"/>
+  <polygon class="flow" points="508,150 620,150 620,218 420,218"/>
+  <rect class="box" x="20" y="40" width="112" height="66" rx="7"/>
+  <text x="76" y="60" class="b">position</text>
+  <text x="76" y="78" class="s t">double</text>
+  <text x="76" y="96" class="code">0.52</text>
+  <rect class="new" x="20" y="124" width="112" height="26" rx="4"/>
+  <text x="76" y="141" class="blue b">1</text>
+  <rect class="box" x="142" y="40" width="112" height="66" rx="7"/>
+  <text x="198" y="60" class="b">velocity</text>
+  <text x="198" y="78" class="s t">LoggedValue</text>
+  <text x="198" y="96" class="code">1.2</text>
+  <rect class="new" x="142" y="124" width="112" height="26" rx="4"/>
+  <text x="198" y="141" class="blue b">1</text>
+  <rect class="box" x="264" y="40" width="112" height="66" rx="7"/>
+  <text x="320" y="60" class="b">target</text>
+  <text x="320" y="78" class="s t">PublishedValue</text>
+  <text x="320" y="96" class="code">x 3, y 4</text>
+  <rect class="new" x="264" y="124" width="112" height="26" rx="4"/>
+  <text x="320" y="141" class="blue b">1</text>
+  <rect class="box off" x="386" y="40" width="112" height="66" rx="7"/>
+  <text x="442" y="60" class="s">temperature</text>
+  <text x="442" y="78" class="s t">float</text>
+  <text x="442" y="96" class="s">disabled</text>
+  <rect class="off" x="386" y="124" width="112" height="26" rx="4"/>
+  <text x="442" y="141" class="s">0</text>
+  <rect class="box" x="508" y="40" width="112" height="66" rx="7"/>
+  <text x="564" y="60" class="b">samples</text>
+  <text x="564" y="78" class="s t">vector</text>
+  <text x="564" y="96" class="code">1, 2, 3</text>
+  <rect class="new" x="508" y="124" width="112" height="26" rx="4"/>
+  <text x="564" y="141" class="blue b">1</text>
+  <rect class="snap" x="21" y="218" width="98" height="36" rx="4"/>
+  <text x="70" y="241" class="inv">0.52</text>
+  <text x="70" y="272" class="s">8 bytes</text>
+  <rect class="snap" x="121" y="218" width="98" height="36" rx="4"/>
+  <text x="170" y="241" class="inv">1.2</text>
+  <text x="170" y="272" class="s">8 bytes</text>
+  <rect class="snap" x="221" y="218" width="198" height="36" rx="4"/>
+  <text x="320" y="241" class="inv">3.0   4.0</text>
+  <text x="320" y="272" class="s">16 bytes</text>
+  <rect class="snap" x="421" y="218" width="198" height="36" rx="4"/>
+  <text x="520" y="241" class="inv">3 | 1 2 3</text>
+  <text x="520" y="272" class="s">count + 12 bytes</text>
+  <text x="20" y="304" class="b" text-anchor="start">Snapshot</text>
+  <text x="88" y="304" class="s" text-anchor="start">= timestamp + schema hash + one bit per value + 48 bytes of values, no names</text>
+</svg>

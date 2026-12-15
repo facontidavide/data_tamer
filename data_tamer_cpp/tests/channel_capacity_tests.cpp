@@ -1,5 +1,5 @@
 #include "data_tamer_v2/channel.hpp"
-#include "data_tamer_v2/details/snapshot_pool.hpp"
+#include "snapshot_pool.hpp"
 #include "alloc_counter.hpp"
 #include "test_sinks.hpp"
 #include "geometry_types.hpp"
@@ -215,11 +215,11 @@ TEST(ChannelCapacity, TryRejectsOversizeWhileTakeGrowsEachSlot)
   EXPECT_EQ(channel->payloadReallocations(), 0u);
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   EXPECT_EQ(channel->payloadReallocations(), 1u);
-  sink.drain();
   EXPECT_EQ(channel->tryTakeSnapshot(),
-            SnapshotResult::oversize);  // Other slot is still small.
+            SnapshotResult::oversize);  // The other slots are still small.
+  sink.drain();
   ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);  // Grown slot is usable.
-  sink.deliver();
+  sink.deliver();                                             // ... and held by the sink
   ASSERT_TRUE(sink->last);
   EXPECT_EQ(sink->last->payload.size(), 8196u);
   uint32_t count = 0;
@@ -228,8 +228,7 @@ TEST(ChannelCapacity, TryRejectsOversizeWhileTakeGrowsEachSlot)
   std::memcpy(&first, sink->last->payload.data() + 4, 8);
   EXPECT_EQ(count, 1024u);
   EXPECT_EQ(first, 3.0);
-  sink->last.reset();
-  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);  // Grows another one.
   EXPECT_EQ(channel->payloadReallocations(), 2u);
   sink.drain();
   value->set(std::vector<double>(1500, 4.0));  // Doubled growth provides spare capacity.
@@ -518,7 +517,7 @@ TEST(ChannelCapacity, AutomaticMinimumAndTryDropRecoverAfterShrink)
 
 using DataTamerTest::acceptedUntilExhausted;
 
-// Without setPoolCapacity(): 8 MiB of slots, between 64 and 1024 of them.
+// Without setPoolCapacity(): 8 MiB of slots per sink, between 64 and 1024 of them.
 TEST(ChannelCapacity, DefaultPoolFillsEightMiBBetween64And1024Slots)
 {
   const auto slots = [](auto* value) {
