@@ -6,6 +6,7 @@
 #include "data_tamer_v2/data_sink.hpp"
 #include "data_tamer_v2/logged_value.hpp"
 #include "data_tamer_v2/names.hpp"
+#include "data_tamer_v2/published_value.hpp"
 #include "data_tamer_v2/types.hpp"
 #include "data_tamer_v2/values.hpp"
 #include "data_tamer_v2/details/abi.hpp"
@@ -184,6 +185,17 @@ public:
   template <typename T = double>
   [[nodiscard]] std::shared_ptr<LoggedValue<T>> createLoggedValue(std::string const& name,
                                                                   T initial_value = T{});
+
+  /**
+   * @brief Creates a variable that another thread writes without ever delaying a
+   * snapshot: see PublishedValue. It registers `name` now and unregisters it when the
+   * returned PublishedValue is destroyed. T is any type registerValue() takes, and
+   * copyable. Name rules, exceptions and the guarantee of a throwing call as
+   * registerValue().
+   */
+  template <typename T>
+  [[nodiscard]] std::shared_ptr<PublishedValue<T>>
+  createPublishedValue(std::string const& name, T initial_value = T{});
 
   /// Name of this channel.
   [[nodiscard]] const std::string& channelName() const;
@@ -442,6 +454,8 @@ public:
 private:
   template <typename T>
   friend class LoggedValue;
+  template <typename T>
+  friend class PublishedValue;
   friend class ChannelsRegistry;
   /// Building block of stats(): writes up to `capacity` attached sinks to `sinks` and,
   /// to `dropped`, the publications each refused. Returns the number of attached sinks,
@@ -487,6 +501,13 @@ private:
   [[nodiscard]] RegistrationID registerValueImpl(const std::string& name,
                                                  ValuePtr&& value_ptr,
                                                  CustomSerializer::Ptr type_info);
+
+  /// Makes the snapshots ask `acquire(source)` for the object to serialize as the
+  /// value `id`, each time, instead of reading the pointer it was registered with
+  /// (PublishedValue). Until unregister(). Waits for a snapshot in progress; allocates
+  /// nothing. Throws std::invalid_argument for a stale or invalid id.
+  void setValueSource(const RegistrationID& id, details::ValueSourceFn acquire,
+                      void* source);
 
   /// Registers the value and adds `types` to the schema as one step: it completes, or
   /// the channel is unchanged.
@@ -680,6 +701,40 @@ inline LoggedValue<T>::LoggedValue(const std::shared_ptr<LogChannel>& channel,
                                    T initial_value)
   : state_(channel->sharedState()), channel_(channel), value_(initial_value)
 {}
+
+template <typename T>
+inline std::shared_ptr<PublishedValue<T>>
+LogChannel::createPublishedValue(std::string const& name, T initial_value)
+{
+  std::shared_ptr<PublishedValue<T>> published(
+      new PublishedValue<T>(shared_from_this(), initial_value));
+  // Registered as the snapshot's buffer, which nothing writes: a snapshot taken
+  // between the two steps records the initial value. If the second step throws, the
+  // destructor unregisters.
+  published->id_ = registerValue(name, &published->buffers_[published->front_].value);
+  setValueSource(published->id_, &PublishedValue<T>::acquire, published.get());
+  return published;
+}
+
+template <typename T>
+inline PublishedValue<T>::PublishedValue(const std::shared_ptr<LogChannel>& channel,
+                                         const T& initial_value)
+  : buffers_{ Buffer(initial_value), Buffer(initial_value), Buffer(initial_value) }
+  , state_(channel->sharedState())
+  , channel_(channel)
+{}
+
+template <typename T>
+inline PublishedValue<T>::~PublishedValue()
+{
+  if(id_ != RegistrationID{})
+  {
+    if(auto channel = channel_.lock())
+    {
+      channel->unregister(id_);
+    }
+  }
+}
 
 template <typename T>
 inline LoggedValue<T>::~LoggedValue()

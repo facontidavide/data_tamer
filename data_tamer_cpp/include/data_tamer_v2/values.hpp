@@ -90,6 +90,10 @@ public:
     serializer_.reset();
   }
 
+  /// Points to another object of the type this was built for (the buffer a
+  /// PublishedValue hands to a snapshot). Library internal.
+  void rebind(const void* pointer) noexcept { v_ptr_ = pointer; }
+
   /// Writes exactly getSerializedSize() bytes at the front of `dest` and advances it.
   void serialize(SerializeMe::SpanBytes& dest) const;
 

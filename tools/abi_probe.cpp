@@ -117,6 +117,11 @@ void probeChannel(LogChannel& channel, ProbeSerializer& serializer)
   scalar = logged->get();
   logged->setEnabled(false);
 
+  auto published = channel.createPublishedValue<abi_probe_types::Point>("published");
+  published->set(point);
+  published->publish([](abi_probe_types::Point& buffer) { buffer = {}; });
+  published->setEnabled(published->isEnabled());
+
   auto vector = channel.createLoggedValue<std::vector<double>>("vector");
   {
     auto guard = vector->getMutablePtr();

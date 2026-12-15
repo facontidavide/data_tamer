@@ -2,6 +2,20 @@
 Changelog for package data_tamer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Unreleased
+----------
+* ``PublishedValue<T>`` (``LogChannel::createPublishedValue<T>()``,
+  ``data_tamer_v2/published_value.hpp``): a value that one thread writes and that a
+  snapshot never waits for. It keeps three copies of ``T``; ``set()`` and ``publish()``
+  fill the writer's copy and swap it in with one atomic exchange, and a snapshot swaps
+  the newest copy out, so neither side takes the write mutex, waits or retries. A
+  channel whose other threads write only scalar ``LoggedValue`` and ``PublishedValue``
+  objects, with one thread taking the snapshots, never gets ``blocked`` from
+  ``tryTakeSnapshot()``. A struct published this way replaces a ``scopedWrite()`` around
+  several values. Recorded exactly like a registered ``T``: no change to the schema or
+  the wire format. ABI: additions only (the class, ``LogChannel::setValueSource()``,
+  ``ValuePtr::rebind()``); binaries built against 2.0 or 2.1 keep working.
+
 2.1.0 (2026-11-13)
 ------------------
 * ``MCAPSink`` and ``MCAPRingSink`` keep the page cache of the files they write bounded

@@ -93,8 +93,9 @@ flowchart LR
 
 | You need | Include |
 |---|---|
-| `LogChannel`, `LoggedValue`, `JoinNames`, `SnapshotResult`, `accepted()` | `data_tamer_v2/channel.hpp` |
+| `LogChannel`, `LoggedValue`, `PublishedValue`, `JoinNames`, `SnapshotResult`, `accepted()` | `data_tamer_v2/channel.hpp` |
 | The accessors of a `LoggedValue` you already hold | `data_tamer_v2/logged_value.hpp` (creating one needs `channel.hpp`) |
+| `set()` and `publish()` of a `PublishedValue` you already hold | `data_tamer_v2/published_value.hpp` (creating one needs `channel.hpp`) |
 | `ChannelsRegistry`, and everything `channel.hpp` provides | `data_tamer_v2/data_tamer.hpp` |
 | `DataSink`, `SinkWorker`, `SinkWorkerOf`, `Snapshot`, `SnapshotRef` | `data_tamer_v2/data_sink.hpp` |
 | `Schema`, `ToStr(schema)`, `SchemaFormat` | `data_tamer_v2/types.hpp` |
@@ -225,7 +226,8 @@ Choose by who writes the value:
 | Written by | Register it with |
 |---|---|
 | Only the thread that calls `takeSnapshot()` | `registerValue(name, &var)`: borrowed, so `var` must outlive the registration or be unregistered first. |
-| Another thread | `createLoggedValue<T>(name)`: the channel owns it, a scalar is atomic, a non-scalar goes through `getMutablePtr()`. Raw `registerValue()` variables are written inside `scopedWrite()`, which also keeps several values consistent. |
+| Another thread, a number | `createLoggedValue<T>(name)`: the channel owns it and a scalar is atomic. |
+| Another thread, a struct, array, vector or text | `createPublishedValue<T>(name)`: the writer swaps buffers and never delays a snapshot (see [Writing values from other threads](#writing-values-from-other-threads)). The older ways take the write mutex, so `tryTakeSnapshot()` can return `blocked`: a non-scalar `createLoggedValue<T>(name)`, and a raw `registerValue()` variable written inside `scopedWrite()`. |
 
 `LogChannel` (`data_tamer_v2/channel.hpp`) offers:
 
@@ -236,6 +238,10 @@ Choose by who writes the value:
 - `createLoggedValue<T>(name, initial_value = T{})` returns a
   `std::shared_ptr<LoggedValue<T>>` that owns the variable and unregisters it in its
   destructor (`data_tamer_v2/logged_value.hpp`). `T` defaults to `double`.
+- `createPublishedValue<T>(name, initial_value = T{})` returns a
+  `std::shared_ptr<PublishedValue<T>>` that owns three copies of the variable and
+  unregisters it in its destructor (`data_tamer_v2/published_value.hpp`). `T` is any
+  copyable type `registerValue()` takes; it is recorded exactly like a registered `T`.
 - `registerCustomValue(name, ptr, CustomSerializer::Ptr)` bypasses the built-in
   serialization. Generic decoders may not be able to read the result: prefer a custom
   type. Its `serializedSize()`, `isFixedSize()` and `serialize()` run in every snapshot,
@@ -324,7 +330,8 @@ destroyed, and dereferences it at every snapshot. A dangling pointer is not dete
 - Do not register a member of an object that is later moved or copied into another
   location (a container element, a temporary).
 - Prefer `createLoggedValue()` when the value has no natural owner. `LoggedValue` is not
-  copyable or movable, so the pointer it registered stays valid.
+  copyable or movable, so the pointer it registered stays valid. The same holds for
+  `PublishedValue`.
 - `ChannelsRegistry::Global()` outlives `main()`: its channels keep borrowing the locals
   of `main()` until `shutdown()` (or `clear()`).
 
@@ -337,9 +344,9 @@ destroyed, and dereferences it at every snapshot. A dangling pointer is not dete
   changed.
 - `isEnabled(id)` is lock-free and `noexcept`, and false after `unregister()`.
 - `LoggedValue::setEnabled(bool)` and `isEnabled()` are lock-free and `noexcept`, and work
-  even after the channel is gone.
+  even after the channel is gone. `PublishedValue` has the same two.
 - A disabled value costs one bit of the snapshot's active mask and no payload.
-  `LoggedValue::set()` does not re-enable a disabled value.
+  `LoggedValue::set()` and `PublishedValue::set()` do not re-enable a disabled value.
 
 Enabling or disabling is much cheaper than registering or unregistering, and is the way
 to change what is recorded at run time.
@@ -352,6 +359,11 @@ threads must follow these rules:
 - A scalar `LoggedValue<T>` (`LoggedValue<T>::kAtomic`: arithmetic, `bool`, `char` or
   enum, at most 8 bytes, lock-free atomic) stores a `std::atomic<T>`: `set()` and `get()`
   are wait-free relaxed operations.
+- A `PublishedValue<T>` (a struct, an array, a vector, a text) keeps three copies of
+  `T`. `set()` fills the writer's copy and swaps it in with one atomic exchange; a
+  snapshot swaps the newest one out. Neither side locks or waits, so the writer can
+  never make `tryTakeSnapshot()` return `blocked`. See
+  [PublishedValue](#publishedvalue-writes-that-never-block-a-snapshot) below.
 - A non-scalar `LoggedValue<T>` (a struct, a vector) takes the channel's write mutex in
   `set()` and `get()`. `getMutablePtr()` and `getConstPtr()` return guards that hold the
   mutex while they live. All of these nest inside a `scopedWrite()` on the same thread.
@@ -379,9 +391,41 @@ instead. A snapshot taken by a thread that holds the transaction or a guard itse
 returns `blocked` at once, from either variant, and captures nothing: release guards
 first.
 
-The `LoggedValue` destructor unregisters, which locks and waits for a snapshot in
-progress: never release the last `shared_ptr` on a real-time thread. Inside
-`scopedWrite()` it is safe.
+The `LoggedValue` and `PublishedValue` destructors unregister, which locks and waits
+for a snapshot in progress: never release the last `shared_ptr` on a real-time thread.
+Inside `scopedWrite()` it is safe.
+
+### PublishedValue: writes that never block a snapshot
+
+`tryTakeSnapshot()` returns `blocked` only while another thread holds the channel's
+write mutex: inside `scopedWrite()`, a pointer guard, the `set()` or `get()` of a
+non-scalar `LoggedValue`, or another snapshot of the same channel. A channel whose
+other threads write only scalar `LoggedValue`s and `PublishedValue`s, with one thread
+taking the snapshots, never returns `blocked`, however long a writer is preempted.
+
+```cpp
+struct Target { double x = 0, y = 0, speed = 0; };  // with a TypeDefinition
+
+auto target = channel->createPublishedValue<Target>("target");
+// planner thread: all three fields appear in one snapshot, or none
+target->set({ 3.0, 4.0, 0.5 });
+```
+
+- Fields that must be captured together go into one `T`: this replaces a
+  `scopedWrite()` around several values.
+- A snapshot records the last value published before it ran, complete, and the same
+  value again while nothing new was published.
+- `set(const T&)` copies into the writer's buffer and publishes it: wait-free, and
+  allocation-free unless the copy assignment of `T` allocates (a `std::vector` that
+  outgrows the buffer: each of the three buffers has its own capacity, so reserve in
+  the initial value).
+- `publish(writer)` calls `writer(T&)` on the writer's buffer and then publishes it, to
+  fill a vector in place. The buffer holds an older value, not the last one published:
+  assign all of it. If `writer` throws, nothing is published.
+- One thread at a time writes a given `PublishedValue` (serialize several writers with
+  your own mutex). There is no `get()`: keep your own copy if you need to read it back.
+- For a single number use a scalar `LoggedValue`, which is one atomic.
+- It costs three copies of `T`, each rounded up to a 64-byte cache line.
 
 ## Custom types
 
@@ -549,7 +593,7 @@ wait. `accepted(result)` (`channel.hpp`, `constexpr`, real-time safe) is true fo
 | `start_failed` | `tryTakeSnapshot()` called `startLogging()`, which threw (a sink's `onSchema()`, an allocation, a call from a sink callback); nothing captured. `takeSnapshot()` throws instead. | Fix the cause; the next call retries. |
 | `pool_exhausted` | Sinks still hold every pool slot; the sample is lost for every sink. | Raise `setPoolCapacity()`, or fix the slow sink. |
 | `oversize` | `tryTakeSnapshot()`: the payload outgrew the slot. | Raise `setPayloadCapacity()`. |
-| `blocked` | `tryTakeSnapshot()`: a writer or another snapshot held the write mutex past the spin budget. Either variant: the calling thread holds it. | Shorten `scopedWrite()` scopes and pointer guards; release them before a snapshot. |
+| `blocked` | `tryTakeSnapshot()`: a writer or another snapshot held the write mutex past the spin budget. Either variant: the calling thread holds it. | Publish the value with `createPublishedValue()`, which takes no mutex. Otherwise shorten `scopedWrite()` scopes and pointer guards; release them before a snapshot. |
 | `serialize_failed` | `tryTakeSnapshot()`: a serializer threw; nothing captured. A `CustomSerializer` or a type's `define()`/`TypeDefinition()` failed, or another thread changed a container without `scopedWrite()` (a data race, which can also crash). | Make the serializer not throw; write such variables inside `scopedWrite()`. |
 
 On a real-time thread, count these outcomes and report them from another thread. Do not
@@ -1098,11 +1142,12 @@ The two extra counters cost the snapshot path two atomic increments (`attempts` 
 | `takeSnapshot()` | no | Can block on the write mutex, grow a slot, or call `startLogging()`. |
 | scalar `LoggedValue::set()`, `get()` | yes | Wait-free. |
 | non-scalar `LoggedValue::set()`, `get()`, pointer guards | no | Lock the write mutex while a snapshot serializes. |
-| `trySetEnabled()`, `LogChannel::isEnabled()`, `LoggedValue::setEnabled()`, `LoggedValue::isEnabled()` | yes | Lock-free, `noexcept`. `LogChannel::setEnabled()` can throw. |
+| `PublishedValue::set()`, `publish()` | yes | Wait-free: a copy of `T` and one atomic exchange. Not when the copy of `T`, or your writer, allocates or throws. |
+| `trySetEnabled()`, `LogChannel::isEnabled()`, `setEnabled()` and `isEnabled()` of a `LoggedValue` or `PublishedValue` | yes | Lock-free, `noexcept`. `LogChannel::setEnabled()` can throw. |
 | `MCAPRingSink::requestDump()` | yes | One compare-exchange; `noexcept`. |
 | `accepted(SnapshotResult)` | yes | `constexpr`; `noexcept`. |
 | `writeLockContended()`, `writeLockWaitMaxNs()`, `payloadReallocations()`, `droppedOversize()`, `serializeFailures()`, `snapshotAttempts()`, `snapshotsAccepted()`, `poolExhausted()` | yes | Atomic loads; `noexcept`. |
-| `registerValue()`, `createLoggedValue()`, `unregister()`, `LoggedValue` destructor | no | Control mutex; can wait for a snapshot. |
+| `registerValue()`, `createLoggedValue()`, `createPublishedValue()`, `unregister()`, `LoggedValue` and `PublishedValue` destructors | no | Control mutex; can wait for a snapshot. |
 | `addDataSink()`, `removeDataSink()`, `startLogging()` | no | Control mutex; run sink callbacks. |
 | `LogChannel::stats()`, `getSchema()` | no | Control mutex. |
 | `SinkWorker::delivered()`, `errors()`, `queueHighWater()` | yes | Relaxed atomic loads; `noexcept`. |
@@ -1117,7 +1162,8 @@ where you can (those that would wait for the callback's own worker throw
 The "yes" rows are declared `[[clang::nonblocking]]` (macro `DATA_TAMER_NONBLOCKING`,
 Clang 20 or later; nothing on other compilers), and `NsecSinceEpoch()`, the default
 timestamp, too; for the templates `LoggedValue::set()` and `get()` Clang infers it for
-scalars and rejects the other types. Mark the user's real-time function
+scalars and rejects the other types, and for `PublishedValue::set()` it infers it when
+the copy assignment of `T` is non-blocking (a struct or array of numbers). Mark the user's real-time function
 `noexcept [[clang::nonblocking]]`; then:
 
 - `-Wfunction-effects` (Clang, not in `-Wall`) makes each call to a "no" row an
@@ -1257,8 +1303,13 @@ with another standard library (`docs/wire_format.md`, section 5).
 - [ ] Did slow work or called a mutating channel API inside `onSnapshot()`.
 - [ ] Set `data_qos` to `KeepAll` for `ROS2PublisherSink` in a robot process: a slow
       subscriber then grows the publisher's memory without bound.
-- [ ] Released the last `LoggedValue` `shared_ptr`, or called `unregister()`, on a
-      real-time thread.
+- [ ] Released the last `LoggedValue` or `PublishedValue` `shared_ptr`, or called
+      `unregister()`, on a real-time thread.
+- [ ] Got `blocked` from `tryTakeSnapshot()` because another thread writes inside
+      `scopedWrite()`, a pointer guard or a non-scalar `LoggedValue`: publish that
+      value with `createPublishedValue()`.
+- [ ] Wrote one `PublishedValue` from two threads at once, or read a field of the
+      buffer `publish()` hands over as if it were the last value published.
 - [ ] Called `requestDump()` just before exit and let the process end without
       `stop()` (or `ChannelsRegistry::shutdown()` or `stopAll()`, or destroying the
       worker): the dump is never written.

@@ -5,6 +5,7 @@
 #include "data_tamer_v2/data_tamer_parser.hpp"
 #include "data_tamer_v2/details/locked_reference.hpp"
 #include "data_tamer_v2/logged_value.hpp"
+#include "data_tamer_v2/published_value.hpp"
 #include "data_tamer_v2/sinks/mcap_ring_sink.hpp"
 #include "data_tamer_v2/sinks/mcap_sink.hpp"
 #include "data_tamer_v2/types.hpp"
@@ -16,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -198,7 +200,12 @@ DT_ABI_REQUIRE(alignof(rclcpp::QoS) <= 8 && alignof(ROS2PublisherOptions) == 8 &
 DT_PIN(ValuePtr, 56, 8);
 DT_PIN(LoggedValue<double>, 48, 8);  // state_, channel_, value_, id_
 DT_PIN(LoggedValue<int>, 48, 8);
-DT_PIN(WriteTransaction, 24, 8);  // state_, previous_, owns_
+using EightDoubles = std::array<double, 8>;
+// Three buffers of one cache line each, then middle_ and front_ on a line, then
+// back_, id_, state_ and channel_. The offsets cannot be pinned (private members).
+DT_PIN(PublishedValue<double>, 320, 64);
+DT_PIN(PublishedValue<EightDoubles>, 320, 64);  // a T of one cache line
+DT_PIN(WriteTransaction, 24, 8);                // state_, previous_, owns_
 DT_PIN(ConstPtr<double>, 32, 8);
 DT_PIN(MutablePtr<double>, 32, 8);
 
@@ -219,6 +226,8 @@ DT_ABI_REQUIRE(
                                                     SerializeMe::SpanBytes&)>));
 DT_ABI_REQUIRE(
     (std::is_same_v<ValuePtr::SizeFn, size_t (*)(const void*, const CustomSerializer*)>));
+DT_ABI_REQUIRE((std::is_same_v<details::ValueSourceFn, const void* (*)(void*) noexcept>));
+DT_ABI_REQUIRE(details::kPublishedValueCacheLine == 64);
 
 TEST(ABI, LayoutPinsApplyToThisPlatform)
 {
