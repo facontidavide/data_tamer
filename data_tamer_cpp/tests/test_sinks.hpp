@@ -102,7 +102,7 @@ inline size_t acceptedUntilExhausted(DataTamer2::LogChannel& channel)
   size_t accepted = 0;
   while(true)
   {
-    const auto result = channel.tryTakeSnapshot();
+    const auto result = channel.takeSnapshot();
     if(result != DataTamer2::SnapshotResult::ok)
     {
       EXPECT_EQ(result, DataTamer2::SnapshotResult::pool_exhausted);
@@ -135,13 +135,13 @@ inline uint64_t droppedBy(const DataTamer2::LogChannel& channel,
 }
 
 /// True while the calling thread (or any other) holds the channel's write mutex:
-/// a probe thread's tryTakeSnapshot() reports `blocked`. The channel must be
+/// a probe thread's takeSnapshot() reports `blocked`. The channel must be
 /// started with a sink attached (the probe takes a snapshot when not blocked).
 inline bool writeMutexHeld(DataTamer2::LogChannel& channel)
 {
   bool held = false;
   std::thread([&] {
-    held = channel.tryTakeSnapshot() == DataTamer2::SnapshotResult::blocked;
+    held = channel.takeSnapshot() == DataTamer2::SnapshotResult::blocked;
   }).join();
   return held;
 }

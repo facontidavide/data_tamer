@@ -239,6 +239,7 @@ TEST(LoggedValue, NonScalarProxyExcludesSnapshot)
   DataTamerTest::Attached<DummySink> sink;
   channel->addDataSink(sink);
   auto v = channel->createLoggedValue<std::vector<double>>("vec");
+  channel->setPayloadCapacity(1024);  // 64 doubles and their count
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   std::atomic_bool stop{ false };
   std::thread writer([&] {
@@ -249,13 +250,19 @@ TEST(LoggedValue, NonScalarProxyExcludesSnapshot)
                 1.0);  // size cycles 1..64, reallocating often
     }
   });
+  int unexpected = 0;
   for(int i = 0; i < 3000; i++)
   {
+    // `blocked` when the writer held the mutex past the spin budget.
     const auto result = channel->takeSnapshot();
-    ASSERT_TRUE(result == SnapshotResult::ok || result == SnapshotResult::pool_exhausted);
+    unexpected += result != SnapshotResult::ok &&
+                  result != SnapshotResult::pool_exhausted &&
+                  result != SnapshotResult::blocked;
   }
   stop = true;
   writer.join();
+  ASSERT_EQ(unexpected, 0);
+  ASSERT_EQ(unexpected, 0);
 }
 
 // get() is const; a const reference must be able to take a read guard too.

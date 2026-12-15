@@ -27,8 +27,6 @@ SnapshotResult controlCycle(LogChannel& channel, LoggedValue<double>& value,
   published.setEnabled(published.isEnabled());
   (void)channel.trySetEnabled(id, channel.isEnabled(id));
   (void)channel.writeLockContended();
-  (void)channel.writeLockWaitMaxNs();
-  (void)channel.payloadReallocations();
   (void)channel.droppedOversize();
   (void)channel.serializeFailures();
   (void)channel.snapshotAttempts();
@@ -38,8 +36,8 @@ SnapshotResult controlCycle(LogChannel& channel, LoggedValue<double>& value,
   (void)worker.errors();
   (void)worker.queueHighWater();
   (void)ring.requestDump();
-#ifdef DT_TAKE_SNAPSHOT
-  (void)channel.takeSnapshot();
+#ifdef DT_START_LOGGING
+  channel.startLogging();
 #endif
 #ifdef DT_REGISTER_VALUE
   (void)channel.registerValue("extra", extra);
@@ -50,7 +48,7 @@ SnapshotResult controlCycle(LogChannel& channel, LoggedValue<double>& value,
 #ifdef DT_STATS
   (void)channel.stats();
 #endif
-  const auto result = channel.tryTakeSnapshot();
+  const auto result = channel.takeSnapshot();
   (void)accepted(result);
   return result;
 }

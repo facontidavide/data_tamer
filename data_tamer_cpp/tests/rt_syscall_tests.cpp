@@ -80,11 +80,11 @@ bool trapFutexOnThisThread()
 #endif
 
 // Threads blocked in std::atomic::wait() elsewhere in the process (a std::latch,
-// another library) must not turn tryTakeSnapshot() into a system call: with no
+// another library) must not turn takeSnapshot() into a system call: with no
 // controller waiting for the snapshot, no stop() waiting for the push and no writer
 // blocked on the write mutex (its release is then a FUTEX_UNLOCK_PI call), the
 // snapshot path makes no futex call, whether the worker runs or is stopped.
-TEST(RealTimeSyscalls, TryTakeSnapshotMakesNoFutexCallWhileOtherThreadsWait)
+TEST(RealTimeSyscalls, TakeSnapshotMakesNoFutexCallWhileOtherThreadsWait)
 {
 #if defined(DATA_TAMER_TEST_SECCOMP)
   constexpr int kSnapshots = 1000;
@@ -143,7 +143,7 @@ TEST(RealTimeSyscalls, TryTakeSnapshotMakesNoFutexCallWhileOtherThreadsWait)
     g_futex_calls = 0;
     for(int i = 0; i < kSnapshots; ++i)
     {
-      (void)channel->tryTakeSnapshot();
+      (void)channel->takeSnapshot();
     }
     running_calls = g_futex_calls.exchange(0);
     stage = 2;
@@ -152,7 +152,7 @@ TEST(RealTimeSyscalls, TryTakeSnapshotMakesNoFutexCallWhileOtherThreadsWait)
     }
     for(int i = 0; i < kSnapshots; ++i)
     {
-      (void)channel->tryTakeSnapshot();  // refused by the stopped worker
+      (void)channel->takeSnapshot();  // refused by the stopped worker
     }
     stopped_calls = g_futex_calls.exchange(0);
     stage = 3;

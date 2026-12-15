@@ -38,7 +38,7 @@ inline constexpr std::size_t kPublishedValueCacheLine = 64;
  * It holds three copies of T. The writer fills the copy that only it can see and
  * publishes it with one atomic exchange; a snapshot takes the newest published copy
  * with another exchange and serializes it. Neither side locks, waits or retries: set()
- * never takes the channel's write mutex, so a writer cannot make tryTakeSnapshot()
+ * never takes the channel's write mutex, so a writer cannot make takeSnapshot()
  * return `blocked`, not even one that is preempted in the middle of a write. A
  * snapshot records the value that was complete when it ran, never a torn one, and the
  * same value again while nothing new was published.

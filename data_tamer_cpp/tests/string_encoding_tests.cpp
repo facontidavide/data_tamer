@@ -147,52 +147,57 @@ TEST(StringEncoding, RealTimeSnapshotOfTextAllocatesNothing)
   };
   text.assign(300, 'x');  // within the capacity reserved above
   EXPECT_EQ(counted([&] {
-              EXPECT_EQ(channel->tryTakeSnapshot(), DataTamer2::SnapshotResult::ok);
+              EXPECT_EQ(channel->takeSnapshot(), DataTamer2::SnapshotResult::ok);
             }),
             0u);
   sink.drain();
   EXPECT_EQ(sink->latestPayloadSize(), size_t{ 4 + 300 });
   text = "short";
   EXPECT_EQ(counted([&] {
-              EXPECT_EQ(channel->tryTakeSnapshot(), DataTamer2::SnapshotResult::ok);
+              EXPECT_EQ(channel->takeSnapshot(), DataTamer2::SnapshotResult::ok);
             }),
             0u);
   sink.drain();
   EXPECT_EQ(sink->latestPayloadSize(), size_t{ 4 + 5 });
   text.assign(100'000, 'y');
-  EXPECT_EQ(channel->tryTakeSnapshot(), DataTamer2::SnapshotResult::oversize);
+  EXPECT_EQ(channel->takeSnapshot(), DataTamer2::SnapshotResult::oversize);
   EXPECT_EQ(channel->droppedOversize(), 1u);
 }
 
 // The whole of a string longer than 64 KiB is serialized, whether it was that long when
-// the channel started (and a real-time snapshot takes it) or grew afterwards (and the
-// snapshot may grow the slot).
+// the channel started or grew afterwards, as long as the slots have room for it: they
+// are sized at startLogging() and never grow.
 TEST(StringEncoding, StringLongerThan64KiBIsSerialized)
 {
   struct Case
   {
     const char* label;
-    std::string at_start;  // the string when logging starts
-    bool real_time;        // tryTakeSnapshot() or takeSnapshot()
+    std::string at_start;     // the string when logging starts
+    size_t payload_capacity;  // setPayloadCapacity(); 0 sizes the slots from the values
+    DataTamer2::SnapshotResult expected;
   };
+  using DataTamer2::SnapshotResult;
   const std::string big(70 * 1024, 'x');
-  for(const auto& c : { Case{ "long at the start", big, true },
-                        Case{ "grown after the start", "abc", false } })
+  for(const auto& c :
+      { Case{ "long at the start", big, 0, SnapshotResult::ok },
+        Case{ "grown after the start, with room", "abc", 80 * 1024, SnapshotResult::ok },
+        Case{ "grown after the start, without", "abc", 0, SnapshotResult::oversize } })
   {
     SCOPED_TRACE(c.label);
     DataTamerTest::Recording recording;
     Named named;
     named.name = c.at_start;
     recording.channel->registerValue("n", &named);
+    recording.channel->setPayloadCapacity(c.payload_capacity);
     recording.channel->startLogging();
 
     named.name = big;
-    DataTamer2::SnapshotResult result = DataTamer2::SnapshotResult::rejected;
-    EXPECT_NO_THROW(result = c.real_time ? recording.channel->tryTakeSnapshot() :
-                                           recording.channel->takeSnapshot());
-    EXPECT_EQ(result, DataTamer2::SnapshotResult::ok);
-    recording.sink.drain();
-    EXPECT_EQ(recording.sink->latestPayloadSize(), size_t{ 1 + 4 + 70 * 1024 });
+    EXPECT_EQ(recording.channel->takeSnapshot(), c.expected);
+    if(c.expected == SnapshotResult::ok)
+    {
+      recording.sink.drain();
+      EXPECT_EQ(recording.sink->latestPayloadSize(), size_t{ 1 + 4 + 70 * 1024 });
+    }
   }
 }
 

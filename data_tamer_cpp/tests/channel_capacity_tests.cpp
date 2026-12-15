@@ -104,7 +104,6 @@ TEST(ChannelCapacity, StartLoggingWithoutSinkReservesAndRejectsSetters)
   channel->setPayloadCapacity(0);  // Automatic minimum remains valid.
   // Without sinks nothing is captured and nothing is frozen.
   EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::no_sinks);
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::no_sinks);
   EXPECT_FALSE(channel->isLoggingStarted());
   channel->setPoolCapacity(2);
   channel->startLogging();  // An explicit start freezes even without sinks.
@@ -115,12 +114,11 @@ TEST(ChannelCapacity, StartLoggingWithoutSinkReservesAndRejectsSetters)
   CapacityWorker sink;
   channel->addDataSink(sink);
   // Must use the reservation made by startLogging().
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::oversize);
   EXPECT_EQ(channel->droppedOversize(), 1u);
-  EXPECT_EQ(channel->payloadReallocations(), 0u);
 }
 
-TEST(ChannelCapacity, TryTakeSnapshotReportsBlockedInsteadOfWaiting)
+TEST(ChannelCapacity, TakeSnapshotReportsBlockedInsteadOfWaiting)
 {
   auto channel = LogChannel::create("capacity");
   CapacityWorker sink;
@@ -128,22 +126,22 @@ TEST(ChannelCapacity, TryTakeSnapshotReportsBlockedInsteadOfWaiting)
   channel->setPoolCapacity(1);  // a leaked slot would show as pool_exhausted
   channel->addDataSink(sink);
   channel->startLogging();
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   {
     auto tx = channel->scopedWrite();  // holds the write mutex
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::blocked);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::blocked);
   }
   EXPECT_EQ(channel->writeLockContended(), 1u);
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);  // slot was released
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);  // slot was released
   sink.drain();
   EXPECT_EQ(channel->poolExhausted(), 0u);
 }
 
-// The RT path never throws for sizes it cannot store: an impossible
-// serializedSize() is reported as oversize, and the whole call stays free of
-// allocations on the calling thread, including its rejection paths.
-TEST(ChannelCapacity, TryTakeSnapshotDoesNotThrowOrAllocateOnRejection)
+// A snapshot never throws for sizes it cannot store: an impossible serializedSize() is
+// reported as oversize, and the whole call stays free of allocations on the calling
+// thread, including its rejection paths.
+TEST(ChannelCapacity, TakeSnapshotDoesNotThrowOrAllocateOnRejection)
 {
   auto channel = LogChannel::create("capacity");
   CapacityWorker sink;
@@ -158,25 +156,21 @@ TEST(ChannelCapacity, TryTakeSnapshotDoesNotThrowOrAllocateOnRejection)
   size_t allocations = 0;
   {
     DataTamerTest::AllocCounter::Scope scope;
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::pool_exhausted);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::pool_exhausted);
     sink.drain();
     serializer->size = std::numeric_limits<size_t>::max();  // would overflow the sum
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::oversize);
     serializer->size = 1000;  // fits a vector, not the slot
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::oversize);
     serializer->size = 8;
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     sink.drain();
     allocations = scope.allocations();
   }
   EXPECT_EQ(allocations, 0u);
   EXPECT_EQ(channel->droppedOversize(), 2u);
   EXPECT_EQ(channel->poolExhausted(), 1u);
-  serializer->size = std::numeric_limits<size_t>::max();
-  EXPECT_THROW((void)channel->takeSnapshot(), std::length_error) << "the blocking path "
-                                                                    "keeps validating "
-                                                                    "sizes";
 }
 
 TEST(ChannelCapacity, TwoSlotsExhaustBeforeSizingAndRecover)
@@ -199,49 +193,6 @@ TEST(ChannelCapacity, TwoSlotsExhaustBeforeSizingAndRecover)
   EXPECT_EQ(DataTamerTest::droppedBy(*channel, sink), 0u);
 }
 
-TEST(ChannelCapacity, TryRejectsOversizeWhileTakeGrowsEachSlot)
-{
-  auto channel = LogChannel::create("capacity");
-  CapacityWorker sink;
-  auto value = channel->createLoggedValue<std::vector<double>>("value", { 1.0 });
-  channel->addDataSink(sink);
-  channel->setPoolCapacity(2);
-  channel->setPayloadCapacity(256);
-  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
-  sink.drain();
-  value->set(std::vector<double>(1024, 3.0));
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);
-  EXPECT_EQ(channel->droppedOversize(), 1u);
-  EXPECT_EQ(channel->payloadReallocations(), 0u);
-  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
-  EXPECT_EQ(channel->payloadReallocations(), 1u);
-  sink.drain();
-  EXPECT_EQ(channel->tryTakeSnapshot(),
-            SnapshotResult::oversize);  // Other slot is still small.
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);  // Grown slot is usable.
-  sink.deliver();
-  ASSERT_TRUE(sink->last);
-  EXPECT_EQ(sink->last->payload.size(), 8196u);
-  uint32_t count = 0;
-  double first = 0;
-  std::memcpy(&count, sink->last->payload.data(), 4);
-  std::memcpy(&first, sink->last->payload.data() + 4, 8);
-  EXPECT_EQ(count, 1024u);
-  EXPECT_EQ(first, 3.0);
-  sink->last.reset();
-  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
-  EXPECT_EQ(channel->payloadReallocations(), 2u);
-  sink.drain();
-  value->set(std::vector<double>(1500, 4.0));  // Doubled growth provides spare capacity.
-  for(int i = 0; i < 4; ++i)
-  {
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
-    sink.drain();
-  }
-  EXPECT_EQ(channel->stats().dropped_oversize, 2u);
-  EXPECT_EQ(channel->stats().payload_reallocations, 2u);
-}
-
 TEST(ChannelCapacity, ReservationCoversHintDoubleInitialSizeAndMinimum)
 {
   for(size_t hint : { size_t(0), size_t(4096) })
@@ -258,10 +209,9 @@ TEST(ChannelCapacity, ReservationCoversHintDoubleInitialSizeAndMinimum)
     value->set(std::vector<double>(hint ? 500 : 200));
     for(int i = 0; i < 4; ++i)
     {
-      EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+      EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
       sink.drain();
     }
-    EXPECT_EQ(channel->payloadReallocations(), 0u);
     EXPECT_EQ(channel->droppedOversize(), 0u);
   }
 }
@@ -280,7 +230,7 @@ TEST(ChannelCapacity, DisabledOversizedAndDeadFieldsNeverSizeOrSerialize)
   channel->unregister(id);
   value.reset();
   channel->setEnabled(id, true);
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.deliver();
   ASSERT_TRUE(sink->last);
   EXPECT_FALSE(GetBit(sink->last->active_mask, 0));
@@ -289,113 +239,79 @@ TEST(ChannelCapacity, DisabledOversizedAndDeadFieldsNeverSizeOrSerialize)
   EXPECT_EQ(channel->droppedOversize(), 0u);
 }
 
-static_assert(noexcept(std::declval<LogChannel&>().tryTakeSnapshot()));
+static_assert(noexcept(std::declval<LogChannel&>().takeSnapshot()));
 
 // A serializer that throws, while sizing or serializing, breaks its contract:
-// tryTakeSnapshot() returns serialize_failed, takeSnapshot() lets the exception through.
-// Either way nothing is queued, and the slot and the snapshot epoch are released.
-TEST(ChannelCapacity, ExceptionsReleaseSingleSlotAndEpochOnBothPaths)
+// takeSnapshot() returns serialize_failed. Nothing is queued, and the slot and the
+// snapshot epoch are released.
+TEST(ChannelCapacity, ExceptionsReleaseSingleSlotAndEpoch)
 {
-  for(bool real_time : { false, true })
+  for(bool sizing : { false, true })
   {
-    for(bool sizing : { false, true })
-    {
-      auto channel = LogChannel::create("capacity");
-      const auto take = [&] {
-        return real_time ? channel->tryTakeSnapshot() : channel->takeSnapshot();
-      };
-      CapacityWorker sink;
-      auto serializer = std::make_shared<SizedSerializer>();
-      SizedValue value;
-      auto id = channel->registerCustomValue("value", &value, serializer);
-      channel->setPoolCapacity(1);
-      channel->addDataSink(sink);
-      channel->startLogging();
-      ASSERT_EQ(take(), SnapshotResult::ok);
-      sink.drain();
-      serializer->throw_size = sizing;
-      serializer->throw_serialize = !sizing;
-      if(real_time)
-      {
-        EXPECT_EQ(take(), SnapshotResult::serialize_failed);
-      }
-      else
-      {
-        try
-        {
-          take();
-          ADD_FAILURE() << "takeSnapshot() did not throw";
-        }
-        catch(const std::runtime_error& error)
-        {
-          EXPECT_STREQ(error.what(), sizing ? "size" : "serialize");
-        }
-      }
-      EXPECT_EQ(channel->snapshotAttempts(), 2u);
-      EXPECT_EQ(channel->snapshotsAccepted(), 1u);
-      EXPECT_EQ(channel->serializeFailures(), real_time ? 1u : 0u);
-      sink.drain();
-      EXPECT_EQ(sink->received, 1u);  // nothing queued
-      serializer->throw_size = serializer->throw_serialize = false;
-      channel->unregister(id);  // A leaked odd epoch would block here.
-      channel->registerCustomValue("value", &value, serializer);
-      EXPECT_EQ(take(), SnapshotResult::ok);
-      EXPECT_EQ(channel->poolExhausted(), 0u);
-    }
+    auto channel = LogChannel::create("capacity");
+    CapacityWorker sink;
+    auto serializer = std::make_shared<SizedSerializer>();
+    SizedValue value;
+    auto id = channel->registerCustomValue("value", &value, serializer);
+    channel->setPoolCapacity(1);
+    channel->addDataSink(sink);
+    channel->startLogging();
+    ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
+    sink.drain();
+    serializer->throw_size = sizing;
+    serializer->throw_serialize = !sizing;
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::serialize_failed);
+    EXPECT_EQ(channel->snapshotAttempts(), 2u);
+    EXPECT_EQ(channel->snapshotsAccepted(), 1u);
+    EXPECT_EQ(channel->serializeFailures(), 1u);
+    sink.drain();
+    EXPECT_EQ(sink->received, 1u);  // nothing queued
+    serializer->throw_size = serializer->throw_serialize = false;
+    channel->unregister(id);  // A leaked odd epoch would block here.
+    channel->registerCustomValue("value", &value, serializer);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
+    EXPECT_EQ(channel->poolExhausted(), 0u);
   }
 }
 
 // A vector that grows between sizing and serialization (here from the serializer of the
 // value before it; in a program, a write outside scopedWrite()) no longer fits its bytes,
 // though the slot has room: SerializeMe throws std::runtime_error, which takeSnapshot()
-// lets through and tryTakeSnapshot() turns into serialize_failed. The next snapshot
-// takes the released slot, without allocating.
+// turns into serialize_failed. The next snapshot takes the released slot, without
+// allocating.
 TEST(ChannelCapacity, AVectorThatGrowsAfterSizingFailsTheSnapshot)
 {
-  for(bool real_time : { false, true })
+  auto channel = LogChannel::create("capacity");
+  CapacityWorker sink;
+  auto serializer = std::make_shared<SizedSerializer>();
+  SizedValue value;
+  std::vector<double> later(2, 1.0);
+  later.reserve(16);
+  auto id = channel->registerCustomValue("value", &value, serializer);
+  channel->registerValue("later", &later);  // serialized after "value"
+  channel->setPoolCapacity(1);              // a leaked slot would show as pool_exhausted
+  channel->addDataSink(sink);
+  channel->startLogging();
+  sink.drain();  // The first delivery pass sizes the worker's pass list.
+  serializer->grow = &later;
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::serialize_failed);
+  serializer->grow = nullptr;
+  sink.drain();
+  EXPECT_EQ(sink->received, 0u);  // nothing queued
+  size_t allocations = 0;
   {
-    auto channel = LogChannel::create("capacity");
-    const auto take = [&] {
-      return real_time ? channel->tryTakeSnapshot() : channel->takeSnapshot();
-    };
-    CapacityWorker sink;
-    auto serializer = std::make_shared<SizedSerializer>();
-    SizedValue value;
-    std::vector<double> later(2, 1.0);
-    later.reserve(16);
-    auto id = channel->registerCustomValue("value", &value, serializer);
-    channel->registerValue("later", &later);  // serialized after "value"
-    channel->setPoolCapacity(1);  // a leaked slot would show as pool_exhausted
-    channel->addDataSink(sink);
-    channel->startLogging();
-    sink.drain();  // The first delivery pass sizes the worker's pass list.
-    serializer->grow = &later;
-    if(real_time)
-    {
-      EXPECT_EQ(take(), SnapshotResult::serialize_failed);
-    }
-    else
-    {
-      EXPECT_THROW(take(), std::runtime_error);
-    }
-    serializer->grow = nullptr;
-    sink.drain();
-    EXPECT_EQ(sink->received, 0u);  // nothing queued
-    size_t allocations = 0;
-    {
-      DataTamerTest::AllocCounter::Scope scope;
-      EXPECT_EQ(take(), SnapshotResult::ok);
-      allocations = scope.allocations();
-    }
-    EXPECT_EQ(allocations, 0u);
-    EXPECT_EQ(channel->serializeFailures(), real_time ? 1u : 0u);
-    EXPECT_EQ(channel->stats().serialize_failures, real_time ? 1u : 0u);
-    EXPECT_EQ(channel->droppedOversize(), 0u);
-    EXPECT_EQ(channel->poolExhausted(), 0u);
-    sink.drain();
-    channel->unregister(id);  // A leaked odd epoch would block here.
-    EXPECT_EQ(take(), SnapshotResult::ok);
+    DataTamerTest::AllocCounter::Scope scope;
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
+    allocations = scope.allocations();
   }
+  EXPECT_EQ(allocations, 0u);
+  EXPECT_EQ(channel->serializeFailures(), 1u);
+  EXPECT_EQ(channel->stats().serialize_failures, 1u);
+  EXPECT_EQ(channel->droppedOversize(), 0u);
+  EXPECT_EQ(channel->poolExhausted(), 0u);
+  sink.drain();
+  channel->unregister(id);  // A leaked odd epoch would block here.
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
 }
 
 TEST(ChannelCapacity, ImpossibleSizesFailSafelyAndStartLoggingCanRetry)
@@ -409,21 +325,22 @@ TEST(ChannelCapacity, ImpossibleSizesFailSafelyAndStartLoggingCanRetry)
   channel->setPoolCapacity(1);
   channel->addDataSink(sink);
   serializer->size = std::numeric_limits<size_t>::max();
-  EXPECT_THROW((void)channel->takeSnapshot(), std::length_error);
+  EXPECT_THROW(channel->startLogging(), std::length_error);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::start_failed);
   EXPECT_FALSE(channel->isLoggingStarted());  // a failed start leaves the channel open
   channel->setPayloadCapacity(256);           // so sizes can still be tuned
   serializer->size = 8;
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
-  // Each size fits the byte vector, but their sum cannot be doubled.
+  // Sizes no slot can hold, one by one or as a sum that overflows: dropped, no throw.
   serializer->size = std::vector<uint8_t>().max_size() / 2;
-  EXPECT_THROW((void)channel->takeSnapshot(), std::length_error);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::oversize);
   serializer->size = std::vector<uint8_t>().max_size();
-  EXPECT_THROW((void)channel->takeSnapshot(), std::length_error);  // Sum overflow/limit.
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::oversize);
+  EXPECT_EQ(channel->droppedOversize(), 2u);
   serializer->size = 8;
   channel->unregister(id);
   EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
-  EXPECT_EQ(channel->payloadReallocations(), 0u);
   EXPECT_EQ(channel->poolExhausted(), 0u);
 }
 
@@ -493,10 +410,9 @@ TEST(ChannelCapacity, TenThousandDirtySnapshotsWithControlChurnDoNotAllocate)
   EXPECT_GT(successes, 0u);
   EXPECT_EQ(allocations, 0u);
   EXPECT_EQ(deallocations, 0u);
-  EXPECT_EQ(channel->payloadReallocations(), 0u);
 }
 
-TEST(ChannelCapacity, AutomaticMinimumAndTryDropRecoverAfterShrink)
+TEST(ChannelCapacity, AutomaticMinimumAndOversizeDropRecoverAfterShrink)
 {
   auto channel = LogChannel::create("capacity");
   CapacityWorker sink;
@@ -506,14 +422,13 @@ TEST(ChannelCapacity, AutomaticMinimumAndTryDropRecoverAfterShrink)
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   value->set(std::vector<double>(31));  // 4-byte length + 248 bytes fits the minimum.
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   value->set(std::vector<double>(32));  // 260 bytes exceeds both initial slots.
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::oversize);
   value->set(std::vector<double>(1));
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   EXPECT_EQ(channel->droppedOversize(), 1u);
-  EXPECT_EQ(channel->payloadReallocations(), 0u);
 }
 
 using DataTamerTest::acceptedUntilExhausted;
@@ -607,7 +522,7 @@ TEST(ChannelCapacity, FixedSizeSchemaReservesExactlyItsFullPayload)
   channel->setEnabled(scalar_id, false);
   channel->addDataSink(sink);
   channel->startLogging();
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.deliver();
   EXPECT_EQ(sink->last->payload.size(), kFull - 8);
   EXPECT_EQ(sink->last->payload.capacity(), kFull);
@@ -615,14 +530,13 @@ TEST(ChannelCapacity, FixedSizeSchemaReservesExactlyItsFullPayload)
   channel->setEnabled(scalar_id, true);
   for(int i = 0; i < 4; ++i)  // every slot
   {
-    ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     sink.deliver();
     EXPECT_EQ(sink->last->payload.size(), kFull);
     EXPECT_EQ(sink->last->payload.capacity(), kFull);
     sink.drain();
   }
   EXPECT_EQ(channel->droppedOversize(), 0u);
-  EXPECT_EQ(channel->payloadReallocations(), 0u);
 }
 
 namespace ReserveTypes
@@ -652,7 +566,7 @@ TEST(ChannelCapacity, PayloadReserveRulePerSchemaKind)
     channel->setPoolCapacity(1);
     channel->addDataSink(sink);
     channel->startLogging();
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     sink.deliver();
     return sink->last->payload.capacity();
   };

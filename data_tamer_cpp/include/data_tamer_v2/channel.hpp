@@ -46,7 +46,7 @@ inline std::chrono::nanoseconds NsecSinceEpoch() noexcept DATA_TAMER_NONBLOCKING
 
 //---------------------------------------------------------
 
-/// Outcome of LogChannel::takeSnapshot() and tryTakeSnapshot().
+/// Outcome of LogChannel::takeSnapshot().
 enum class SnapshotResult : uint8_t
 {
   /// Captured and queued on every attached sink.
@@ -59,24 +59,25 @@ enum class SnapshotResult : uint8_t
   /// No sink is attached: nothing captured. Before startLogging() the schema stays
   /// open.
   no_sinks,
-  /// tryTakeSnapshot(): starting logging failed (a sink's onSchema() or an allocation
-  /// threw, or the call came from a callback of an attached sink), so nothing is
-  /// captured; the next call retries. takeSnapshot() throws instead.
+  /// Starting logging failed (a sink's onSchema() or an allocation threw, or the call
+  /// came from a callback of an attached sink), so nothing is captured; the next call
+  /// retries. Call startLogging() yourself to get the exception.
   start_failed,
   /// Sinks still hold every pool slot, so the sample is lost (see poolExhausted()).
   pool_exhausted,
-  /// tryTakeSnapshot(): the payload outgrew the slot (see droppedOversize()).
+  /// The payload outgrew the slot, so nothing is captured (see droppedOversize() and
+  /// setPayloadCapacity()).
   oversize,
-  /// tryTakeSnapshot(): a writer held the write mutex past the spin budget. Both
-  /// variants: the calling thread holds it itself (scopedWrite(), a LoggedValue guard).
+  /// A writer or another snapshot held the write mutex past the spin budget, or the
+  /// calling thread holds it itself (scopedWrite(), a LoggedValue guard). Nothing is
+  /// captured. A PublishedValue never causes it.
   blocked,
-  /// tryTakeSnapshot(): a serializer threw, so nothing is queued (see
-  /// serializeFailures()); takeSnapshot() propagates the exception instead.
+  /// A serializer threw, so nothing is queued (see serializeFailures()).
   serialize_failed
 };
 
 /// True if at least one sink took the snapshot (`ok` or `partial`), as Stats::accepted
-/// counts: `if(!accepted(channel->tryTakeSnapshot())) ++missed;`. Real-time safe.
+/// counts: `if(!accepted(channel->takeSnapshot())) ++missed;`. Real-time safe.
 [[nodiscard]] constexpr bool
 accepted(SnapshotResult result) noexcept DATA_TAMER_NONBLOCKING
 {
@@ -89,8 +90,9 @@ accepted(SnapshotResult result) noexcept DATA_TAMER_NONBLOCKING
  * ChannelsRegistry::getChannel(); use one channel per rate or logical group.
  *
  * Register every value (registerValue(), createLoggedValue()) before startLogging(),
- * which the first takeSnapshot() or tryTakeSnapshot() with a sink attached calls.
- * Several threads may take snapshots; they take turns on the write mutex.
+ * which the first takeSnapshot() with a sink attached calls.
+ * Several threads may take snapshots, one at a time: one that finds another in
+ * progress past the spin budget returns `blocked`.
  * Registration, unregister(), sink changes and startLogging() are control operations
  * that can block, some until a snapshot in progress ends: never call them from a
  * serializer (from a sink callback, see DataSink).
@@ -282,34 +284,27 @@ public:
 
   /**
    * @brief Serializes the enabled values and queues the snapshot on every sink.
+   * Lock-free and real-time safe: once logging started, it never blocks, allocates or
+   * throws. There is no other variant (2.x had a blocking takeSnapshot() and this one
+   * as tryTakeSnapshot()).
    *
-   * Several threads may take snapshots of one channel: they take turns on its write
-   * mutex. The first call with a sink attached calls startLogging(), and throws what it
-   * throws. It can block on a writer and allocate: on a real-time thread use
-   * tryTakeSnapshot(). RealtimeSanitizer reports a call from a [[clang::nonblocking]]
-   * function, also when it does neither.
+   * Where it would have to wait or allocate, it captures nothing and says so:
+   * `blocked` (another thread holds the write mutex past a spin of 2 microseconds:
+   * a scopedWrite(), a guard, a non-scalar LoggedValue or another snapshot; never a
+   * PublishedValue or a scalar LoggedValue), `oversize` (the payload outgrew its slot,
+   * see setPayloadCapacity()) or `pool_exhausted` (the sinks are behind). accepted()
+   * tells whether a sink took the snapshot.
    * The result may be ignored: stats() counts every call (`attempts`) and the `ok` and
    * `partial` ones (`accepted`); `pool_exhausted`, `oversize`, `blocked` and
    * `serialize_failed` also have counters of their own, and `attempts - accepted` covers
-   * the other results. It throws what startLogging() throws, std::length_error or
-   * std::bad_alloc when a slot cannot grow, and, unlike tryTakeSnapshot(), what a
-   * serializer throws.
-   * @param timestamp time of the snapshot; by default the system clock.
-   */
-  SnapshotResult takeSnapshot(std::chrono::nanoseconds timestamp = NsecSinceEpoch());
-
-  /**
-   * @brief Lock-free takeSnapshot() for real-time threads: once logging started, it
-   * never blocks or allocates. Where takeSnapshot() would wait or allocate, it returns
-   * `blocked` (a writer or another snapshot holds the mutex) or `oversize` (the payload
-   * outgrew its slot). accepted() tells whether a sink took the snapshot.
+   * the other results.
    *
    * Before logging started, it returns `no_sinks` without a sink, real-time too, and
-   * the schema stays open. The first call with a sink calls startLogging(), like
-   * takeSnapshot(), which allocates and runs the sinks' onSchema(): that call is not
-   * real-time (RealtimeSanitizer reports it). If it throws, the result is
-   * `start_failed` and the next call retries. Call startLogging() before the loop
-   * when the first cycle must be real-time too.
+   * the schema stays open. The first call with a sink calls startLogging(), which
+   * allocates and runs the sinks' onSchema(): that call is not real-time
+   * (RealtimeSanitizer reports it). If it throws, the result is `start_failed` and the
+   * next call retries. Call startLogging() before the loop when the first cycle must
+   * be real-time too.
    *
    * It never throws: an exception from a serializer (a CustomSerializer, the define()
    * or TypeDefinition() of a custom type, or SerializeMe's own check when a container
@@ -318,10 +313,10 @@ public:
    * on the calling thread: fix the serializer. A pthread_cancel() acted on inside a
    * serializer terminates the program, as in any noexcept function. Marked
    * [[clang::nonblocking]] (DATA_TAMER_NONBLOCKING), like the rest of the real-time API.
+   * @param timestamp time of the snapshot; by default the system clock.
    */
-  [[nodiscard]] SnapshotResult
-  tryTakeSnapshot(std::chrono::nanoseconds timestamp = NsecSinceEpoch()) noexcept
-      DATA_TAMER_NONBLOCKING;
+  SnapshotResult takeSnapshot(std::chrono::nanoseconds timestamp =
+                                  NsecSinceEpoch()) noexcept DATA_TAMER_NONBLOCKING;
 
   /// A copy of the channel's schema. Takes the control mutex: not real-time safe.
   [[nodiscard]] Schema getSchema() const;
@@ -337,27 +332,25 @@ public:
    * to write a variable registered with registerValue(): the snapshot thread reads it
    * without a lock of its own.
    *
-   * Keep the scope short and free of blocking calls: the snapshot thread waits for it
-   * (takeSnapshot() blocks, tryTakeSnapshot() returns `blocked`). Nested transactions
-   * and LoggedValue guards on the same thread are safe; a snapshot that thread takes
-   * meanwhile returns `blocked`.
+   * Keep the scope short and free of blocking calls: a snapshot taken meanwhile spins
+   * for 2 microseconds and then returns `blocked`, with nothing captured. A value that
+   * another thread writes often is better published with createPublishedValue(), which
+   * never delays a snapshot. Nested transactions and LoggedValue guards on the same
+   * thread are safe; a snapshot that thread takes meanwhile returns `blocked`.
    */
   [[nodiscard]] WriteTransaction scopedWrite();
 
-  /// Snapshots delayed by a writer past the spin budget (takeSnapshot() blocked,
-  /// tryTakeSnapshot() returned `blocked`), and snapshots that returned `blocked`
-  /// because the calling thread held the write mutex (scopedWrite() or a guard).
+  /// takeSnapshot() calls that returned `blocked`: a writer or another snapshot held
+  /// the write mutex past the spin budget, or the calling thread held it itself
+  /// (scopedWrite() or a guard).
   [[nodiscard]] uint64_t writeLockContended() const noexcept DATA_TAMER_NONBLOCKING;
-
-  /// Longest time takeSnapshot() blocked on the write mutex, in nanoseconds.
-  [[nodiscard]] uint64_t writeLockWaitMaxNs() const noexcept DATA_TAMER_NONBLOCKING;
 
   /// Snapshot attempts that found no free pool slot.
   [[nodiscard]] uint64_t poolExhausted() const noexcept DATA_TAMER_NONBLOCKING;
 
   /// Sets the minimum payload bytes reserved by each pool slot. Zero (the default)
   /// sizes the slots from the registered values at startLogging(); raise it if
-  /// vectors grow at run time, or tryTakeSnapshot() returns `oversize`. Call it
+  /// vectors grow at run time, or takeSnapshot() returns `oversize`. Call it
   /// before startLogging(): it throws std::runtime_error afterwards.
   void setPayloadCapacity(size_t bytes);
 
@@ -376,17 +369,13 @@ public:
   void setPoolCapacity(std::chrono::nanoseconds stall_tolerance,
                        std::chrono::nanoseconds snapshot_period);
 
-  /// Slots that takeSnapshot() grew because the payload outgrew them.
-  [[nodiscard]] uint64_t payloadReallocations() const noexcept DATA_TAMER_NONBLOCKING;
-
-  /// tryTakeSnapshot() calls that returned `oversize`.
+  /// takeSnapshot() calls that returned `oversize`.
   [[nodiscard]] uint64_t droppedOversize() const noexcept DATA_TAMER_NONBLOCKING;
 
-  /// tryTakeSnapshot() calls that returned `serialize_failed`.
+  /// takeSnapshot() calls that returned `serialize_failed`.
   [[nodiscard]] uint64_t serializeFailures() const noexcept DATA_TAMER_NONBLOCKING;
 
-  /// Calls of takeSnapshot() and tryTakeSnapshot() so far, whatever the result
-  /// (calls that threw count too).
+  /// Calls of takeSnapshot() so far, whatever the result.
   [[nodiscard]] uint64_t snapshotAttempts() const noexcept DATA_TAMER_NONBLOCKING;
 
   /// Snapshots that at least one sink took: the results `ok` and `partial`. Queued is
@@ -411,13 +400,11 @@ public:
   struct Stats
   {
     uint64_t write_lock_contended = 0;
-    uint64_t write_lock_wait_max_ns = 0;
     uint64_t pool_exhausted = 0;
-    uint64_t payload_reallocations = 0;
     uint64_t dropped_oversize = 0;
     /// `serialize_failed` results; see serializeFailures().
     uint64_t serialize_failures = 0;
-    /// Calls of takeSnapshot()/tryTakeSnapshot(); see snapshotAttempts().
+    /// Calls of takeSnapshot(); see snapshotAttempts().
     uint64_t attempts = 0;
     /// Snapshots at least one sink took (ok + partial); see snapshotsAccepted().
     uint64_t accepted = 0;
@@ -434,9 +421,7 @@ public:
   {
     Stats result;
     result.write_lock_contended = writeLockContended();
-    result.write_lock_wait_max_ns = writeLockWaitMaxNs();
     result.pool_exhausted = poolExhausted();
-    result.payload_reallocations = payloadReallocations();
     result.dropped_oversize = droppedOversize();
     result.serialize_failures = serializeFailures();
     result.accepted = snapshotsAccepted();
@@ -468,7 +453,7 @@ private:
   [[nodiscard]] std::shared_ptr<ChannelSharedState> sharedState() const;
 
   struct Pimpl;
-  SnapshotResult takeSnapshotImpl(std::chrono::nanoseconds timestamp, bool real_time);
+  SnapshotResult takeSnapshotImpl(std::chrono::nanoseconds timestamp) noexcept;
   std::unique_ptr<Pimpl> _p;
 
   /// The channel's custom-type serializers. Control path only.

@@ -74,7 +74,7 @@ TEST(MultiProducer, SeveralThreadsTakeSnapshotsOfOneChannel)
       for(int n = 0; n < kSnapshotsPerThread; ++n)
       {
         counters[i].fetch_add(1, std::memory_order_relaxed);
-        const auto result = n % 2 ? channel->takeSnapshot() : channel->tryTakeSnapshot();
+        const auto result = channel->takeSnapshot();
         accepted[i] += result == SnapshotResult::ok;
       }
     });

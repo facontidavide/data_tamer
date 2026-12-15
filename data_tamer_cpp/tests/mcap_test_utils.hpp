@@ -187,7 +187,7 @@ struct Source
   void take(std::chrono::nanoseconds timestamp)
   {
     value = timestamp.count();
-    ASSERT_EQ(channel->tryTakeSnapshot(timestamp), DataTamer2::SnapshotResult::ok);
+    ASSERT_EQ(channel->takeSnapshot(timestamp), DataTamer2::SnapshotResult::ok);
   }
   void take(int64_t timestamp_ns) { take(std::chrono::nanoseconds(timestamp_ns)); }
 };

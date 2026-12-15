@@ -314,7 +314,9 @@ TEST(Transaction, VectorSetAndSnapshotRaceDeliversValidPayloads)
   });
 }
 
-TEST(Transaction, ContentionCountersReportSnapshotHandoffAndRemainStableWhenUncontended)
+// A snapshot never waits for a transaction: past the spin budget it returns `blocked`,
+// counted once, with nothing captured.
+TEST(Transaction, ASnapshotDuringATransactionIsBlockedAndCounted)
 {
   auto channel = LogChannel::create("chan");
   DataTamerTest::Attached<CheckingSink> sink(CheckingSink::Payload::PAIR);
@@ -323,83 +325,20 @@ TEST(Transaction, ContentionCountersReportSnapshotHandoffAndRemainStableWhenUnco
   auto b = channel->createLoggedValue<double>("b", 1.0);
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   ASSERT_EQ(channel->writeLockContended(), 0u);
-  ASSERT_EQ(channel->writeLockWaitMaxNs(), 0u);
 
-  std::atomic_bool started{ false }, finished{ false };
-  std::thread snapshot;
-  uint64_t elapsed = 0;
+  SnapshotResult during = SnapshotResult::ok;
   {
     auto tx = channel->scopedWrite();
-    snapshot = std::thread([&] {
-      started = true;
-      const auto before = std::chrono::steady_clock::now();
-      EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
-      elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - before)
-                    .count();
-      finished = true;
-    });
-    while(!started)
-    {
-      std::this_thread::yield();
-    }
-    EXPECT_FALSE(finished.load());
+    std::thread([&] { during = channel->takeSnapshot(); }).join();
   }
-  snapshot.join();
-
-  // Starting the thread does not prove that it exhausted the spin budget
-  // before the transaction ended. Either report is legal for this handoff.
-  const auto stats = channel->stats();
-  EXPECT_LE(stats.write_lock_contended, 1u);
-  if(stats.write_lock_contended == 0)
-  {
-    EXPECT_EQ(stats.write_lock_wait_max_ns, 0u);
-  }
-  EXPECT_LE(stats.write_lock_wait_max_ns, elapsed);
-  EXPECT_EQ(channel->takeSnapshot(),
-            SnapshotResult::ok);  // an uncontended snapshot moves neither counter
-  EXPECT_EQ(channel->stats().write_lock_contended, stats.write_lock_contended);
-  EXPECT_EQ(channel->stats().write_lock_wait_max_ns, stats.write_lock_wait_max_ns);
-}
-
-TEST(Transaction, ObservedSleepingSnapshotAdvancesContentionCounters)
-{
-#if defined(__linux__)
-  if(!std::ifstream("/proc/self/stat"))
-  {
-    GTEST_SKIP() << "needs readable procfs";
-  }
-  auto channel = LogChannel::create("chan");
-  DataTamerTest::Attached<CheckingSink> sink(CheckingSink::Payload::PAIR);
-  channel->addDataSink(sink);
-  auto a = channel->createLoggedValue<double>("a", 1.0);
-  auto b = channel->createLoggedValue<double>("b", 1.0);
-  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
-
-  std::atomic<pid_t> tid{ 0 };
-  std::atomic_bool finished{ false };
-  std::thread snapshot;
-  bool observed = false, accepted = false;
-  {
-    auto tx = channel->scopedWrite();
-    snapshot = std::thread([&] {
-      tid = static_cast<pid_t>(syscall(SYS_gettid));
-      accepted = channel->takeSnapshot() == SnapshotResult::ok;
-      finished = true;
-    });
-    observed = DataTamerTest::waitForSleepingThread(tid, finished);
-  }
-  snapshot.join();
-  ASSERT_TRUE(observed) << "snapshot did not sleep on the held writer mutex";
-  EXPECT_TRUE(accepted);
+  EXPECT_EQ(during, SnapshotResult::blocked);
   EXPECT_EQ(channel->writeLockContended(), 1u);
-  EXPECT_GT(channel->writeLockWaitMaxNs(), 0u);
-  const auto stats = channel->stats();
-  EXPECT_EQ(stats.write_lock_contended, 1u);
-  EXPECT_EQ(stats.write_lock_wait_max_ns, channel->writeLockWaitMaxNs());
-#else
-  GTEST_SKIP() << "observing a blocked snapshot requires Linux procfs";
-#endif
+  EXPECT_EQ(channel->stats().write_lock_contended, 1u);
+  EXPECT_EQ(channel->snapshotAttempts(), 2u);
+  EXPECT_EQ(channel->snapshotsAccepted(), 1u);
+  // An uncontended snapshot does not move the counter.
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->writeLockContended(), 1u);
 }
 
 TEST(Transaction, LoneScalarSetDoesNotTakeWriteMutex)
@@ -434,11 +373,11 @@ TEST(Transaction, DisabledAndDestroyedValuesAreNotSized)
   channel->unregister(id);
   serializer->size_calls = 0;
   serializer->throw_on_size = true;
-  ASSERT_NO_THROW((void)channel->takeSnapshot());
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   ASSERT_EQ(serializer->size_calls, 0u);
 
   vec.reset();
-  ASSERT_NO_THROW((void)channel->takeSnapshot());
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
 }
 
 TEST(Transaction, SerializationExceptionReleasesWriteMutex)
@@ -451,20 +390,15 @@ TEST(Transaction, SerializationExceptionReleasesWriteMutex)
   serializer->throw_on_serialize = true;
   channel->registerCustomValue("value", &value, serializer);
 
-  ASSERT_THROW((void)channel->takeSnapshot(), std::runtime_error);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::serialize_failed);
   serializer->throw_on_serialize = false;
   ASSERT_FALSE(DataTamerTest::writeMutexHeld(*channel));  // released by the unwind
 }
 
-// Values enabled inside one transaction must appear together in the snapshot
-// that observes the transaction, never only the first of them.
+// Values enabled inside one transaction must appear together: a snapshot attempted
+// inside the transaction captures nothing, and the next one has both.
 TEST(Transaction, ValuesEnabledInsideATransactionAppearTogether)
 {
-#if defined(__linux__)
-  if(!std::ifstream("/proc/self/stat"))
-  {
-    GTEST_SKIP() << "needs readable procfs";
-  }
   auto channel = LogChannel::create("chan");
   DataTamerTest::Attached<CheckingSink> sink(CheckingSink::Payload::PAIR);
   channel->addDataSink(sink);
@@ -475,28 +409,18 @@ TEST(Transaction, ValuesEnabledInsideATransactionAppearTogether)
   a->setEnabled(false);
   b->setEnabled(false);
 
-  std::atomic<pid_t> tid{ 0 };
-  std::atomic<bool> finished{ false };
-  SnapshotResult result = SnapshotResult::rejected;
-  std::thread snapshotter;
+  SnapshotResult during = SnapshotResult::ok;
   {
     auto tx = channel->scopedWrite();
     a->set(2.0);
     a->setEnabled(true);
-    snapshotter = std::thread([&] {
-      tid = static_cast<pid_t>(syscall(SYS_gettid));
-      result = channel->takeSnapshot();  // blocks on the write mutex
-      finished = true;
-    });
-    ASSERT_TRUE(DataTamerTest::waitForSleepingThread(tid, finished));
+    std::thread([&] { during = channel->takeSnapshot(); }).join();
     b->set(2.0);
     b->setEnabled(true);  // still inside the transaction
   }
-  snapshotter.join();
-  ASSERT_EQ(result, SnapshotResult::ok);
+  ASSERT_EQ(during, SnapshotResult::blocked);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   ASSERT_TRUE(sink->waitFor(2));
+  EXPECT_EQ(sink->delivered(), 2u);
   EXPECT_EQ(sink->errors(), 0u);  // PAIR payload: both or neither, never one value
-#else
-  GTEST_SKIP() << "observing a blocked snapshot requires Linux procfs";
-#endif
 }

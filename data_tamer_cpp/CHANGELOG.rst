@@ -4,6 +4,24 @@ Changelog for package data_tamer
 
 Unreleased
 ----------
+* **Breaking**: ``tryTakeSnapshot()`` is removed and ``takeSnapshot()`` takes its place
+  and its behaviour. There is one way to take a snapshot, and it is lock-free: once
+  logging started, ``takeSnapshot()`` never blocks, allocates or throws (``noexcept``,
+  ``[[clang::nonblocking]]``), from any thread. Rename ``tryTakeSnapshot()`` to
+  ``takeSnapshot()``; the result is no longer ``[[nodiscard]]``. Code that already
+  called ``takeSnapshot()`` compiles but behaves differently, see ``docs/MIGRATION.md``:
+
+  * it no longer waits for a writer (``scopedWrite()``, a pointer guard, a non-scalar
+    ``LoggedValue``) or for another snapshot of the channel: after a spin of 2
+    microseconds it returns ``blocked`` and records nothing;
+  * it no longer grows a slot: a payload that outgrew it returns ``oversize`` until it
+    fits again. Call ``setPayloadCapacity()`` before ``startLogging()``;
+  * it no longer throws: a serializer that throws ends it with ``serialize_failed``,
+    and a failed implicit ``startLogging()`` with ``start_failed``.
+
+  ``LogChannel::writeLockWaitMaxNs()``, ``payloadReallocations()`` and the ``Stats``
+  fields ``write_lock_wait_max_ns`` and ``payload_reallocations`` are removed with the
+  code they measured. ABI break: binaries built against 2.x must be rebuilt.
 * ``PublishedValue<T>`` (``LogChannel::createPublishedValue<T>()``,
   ``data_tamer_v2/published_value.hpp``): a value that one thread writes and that a
   snapshot never waits for. It keeps three copies of ``T``; ``set()`` and ``publish()``
@@ -11,10 +29,9 @@ Unreleased
   the newest copy out, so neither side takes the write mutex, waits or retries. A
   channel whose other threads write only scalar ``LoggedValue`` and ``PublishedValue``
   objects, with one thread taking the snapshots, never gets ``blocked`` from
-  ``tryTakeSnapshot()``. A struct published this way replaces a ``scopedWrite()`` around
+  ``takeSnapshot()``. A struct published this way replaces a ``scopedWrite()`` around
   several values. Recorded exactly like a registered ``T``: no change to the schema or
-  the wire format. ABI: additions only (the class, ``LogChannel::setValueSource()``,
-  ``ValuePtr::rebind()``); binaries built against 2.0 or 2.1 keep working.
+  the wire format. Tutorial T05 now shares its joint state this way.
 
 2.1.0 (2026-11-13)
 ------------------

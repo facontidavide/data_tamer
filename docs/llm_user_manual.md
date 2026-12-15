@@ -62,7 +62,7 @@ controller throughout: start with T01, then add types, rates, real-time use and 
 ```mermaid
 flowchart LR
   V["your variables<br/>registerValue / LoggedValue"] --> C["LogChannel"]
-  C -- "takeSnapshot()<br/>tryTakeSnapshot()" --> P["snapshot pool<br/>(per channel)"]
+  C -- "takeSnapshot()" --> P["snapshot pool<br/>(per channel)"]
   P -- "SnapshotRef" --> Q1["channel queue<br/>SinkWorker thread"]
   P -- "SnapshotRef" --> Q2["channel queue<br/>SinkWorker thread"]
   Q1 --> S1["DataSink::onSnapshot<br/>e.g. MCAPSink"]
@@ -79,7 +79,7 @@ flowchart LR
 - `startLogging()` freezes the schema, allocates a pool of snapshot slots plus one queue per
   attached sink, as long as the pool, and announces the schema to every attached sink
   (`DataSink::onSchema()`).
-- `takeSnapshot()` or `tryTakeSnapshot()` serializes every enabled value into a free pool
+- `takeSnapshot()` serializes every enabled value into a free pool
   slot and pushes a reference (`SnapshotRef`) into the channel's queue on each attached
   sink. The slot returns to the pool when the last sink releases its reference. A queued
   reference holds a slot, so a queue can't fill while the pool has a free slot: the pool
@@ -195,7 +195,7 @@ int main()
     }
     mode->set(i < 1000 ? 0 : 1);
 
-    if(!DataTamer2::accepted(channel->tryTakeSnapshot()))  // ok or partial
+    if(!DataTamer2::accepted(channel->takeSnapshot()))  // ok or partial
     {
       ++lost;  // count, never block or log here; stats() says why
     }
@@ -227,7 +227,7 @@ Choose by who writes the value:
 |---|---|
 | Only the thread that calls `takeSnapshot()` | `registerValue(name, &var)`: borrowed, so `var` must outlive the registration or be unregistered first. |
 | Another thread, a number | `createLoggedValue<T>(name)`: the channel owns it and a scalar is atomic. |
-| Another thread, a struct, array, vector or text | `createPublishedValue<T>(name)`: the writer swaps buffers and never delays a snapshot (see [Writing values from other threads](#writing-values-from-other-threads)). The older ways take the write mutex, so `tryTakeSnapshot()` can return `blocked`: a non-scalar `createLoggedValue<T>(name)`, and a raw `registerValue()` variable written inside `scopedWrite()`. |
+| Another thread, a struct, array, vector or text | `createPublishedValue<T>(name)`: the writer swaps buffers and never delays a snapshot (see [Writing values from other threads](#writing-values-from-other-threads)). The older ways take the write mutex, so `takeSnapshot()` can return `blocked`: a non-scalar `createLoggedValue<T>(name)`, and a raw `registerValue()` variable written inside `scopedWrite()`. |
 
 `LogChannel` (`data_tamer_v2/channel.hpp`) offers:
 
@@ -244,8 +244,8 @@ Choose by who writes the value:
   copyable type `registerValue()` takes; it is recorded exactly like a registered `T`.
 - `registerCustomValue(name, ptr, CustomSerializer::Ptr)` bypasses the built-in
   serialization. Generic decoders may not be able to read the result: prefer a custom
-  type. Its `serializedSize()`, `isFixedSize()` and `serialize()` run in every snapshot,
-  `tryTakeSnapshot()` included: no allocation, lock or throw.
+  type. Its `serializedSize()`, `isFixedSize()` and `serialize()` run in every
+  snapshot: no allocation, lock or throw.
 
 An integer is recorded by size and signedness, so `long long`, `unsigned long long`,
 `char16_t` and `char32_t` work like `int64_t`, `uint64_t`, `uint16_t` and `uint32_t`, and
@@ -266,7 +266,7 @@ ones with U+FFFD; C++ passes them unchecked. A `std::vector<char>` is `char[]` a
 custom type may not be named after a basic type (`string`, `float64`, ...): the
 registration throws `std::runtime_error`. Rules:
 
-- `tryTakeSnapshot()` returns `oversize` when a text outgrows the slot, and the whole
+- `takeSnapshot()` returns `oversize` when a text outgrows the slot, and the whole
   snapshot is dropped, numbers included: call `setPayloadCapacity()` with room for the
   longest text before `startLogging()`. The library never truncates text.
 - Serializing a text allocates nothing, but assigning a `std::string` allocates once it
@@ -303,7 +303,7 @@ registration throws `std::runtime_error`. Rules:
 ### When registration is allowed
 
 All values must be registered before the schema freezes. `startLogging()` freezes it, and so
-does the first `takeSnapshot()` or `tryTakeSnapshot()` that finds a sink attached (a
+does the first `takeSnapshot()` that finds a sink attached (a
 snapshot without sinks returns `no_sinks` and leaves the schema open). After the freeze:
 
 - registering a new name throws `std::runtime_error` ("can't register new value ... once
@@ -362,7 +362,7 @@ threads must follow these rules:
 - A `PublishedValue<T>` (a struct, an array, a vector, a text) keeps three copies of
   `T`. `set()` fills the writer's copy and swaps it in with one atomic exchange; a
   snapshot swaps the newest one out. Neither side locks or waits, so the writer can
-  never make `tryTakeSnapshot()` return `blocked`. See
+  never make `takeSnapshot()` return `blocked`. See
   [PublishedValue](#publishedvalue-writes-that-never-block-a-snapshot) below.
 - A non-scalar `LoggedValue<T>` (a struct, a vector) takes the channel's write mutex in
   `set()` and `get()`. `getMutablePtr()` and `getConstPtr()` return guards that hold the
@@ -385,11 +385,11 @@ from it), write them in one transaction:
 ```
 
 Keep transactions and pointer guards short and free of blocking calls. `takeSnapshot()`
-spins for 2 microseconds and then blocks on the mutex, with priority inheritance where
-POSIX provides it. `tryTakeSnapshot()` returns `blocked`
-instead. A snapshot taken by a thread that holds the transaction or a guard itself
-returns `blocked` at once, from either variant, and captures nothing: release guards
-first.
+never waits for them: it spins for 2 microseconds and then returns `blocked`, with
+nothing captured. (Writers do wait for each other and for a snapshot in progress, on a
+mutex with priority inheritance where POSIX provides it.) A snapshot taken by a thread
+that holds the transaction or a guard itself returns `blocked` at once: release guards
+first. To never lose a snapshot to a writer, publish the value instead, see below.
 
 The `LoggedValue` and `PublishedValue` destructors unregister, which locks and waits
 for a snapshot in progress: never release the last `shared_ptr` on a real-time thread.
@@ -397,7 +397,7 @@ Inside `scopedWrite()` it is safe.
 
 ### PublishedValue: writes that never block a snapshot
 
-`tryTakeSnapshot()` returns `blocked` only while another thread holds the channel's
+`takeSnapshot()` returns `blocked` only while another thread holds the channel's
 write mutex: inside `scopedWrite()`, a pointer guard, the `set()` or `get()` of a
 non-scalar `LoggedValue`, or another snapshot of the same channel. A channel whose
 other threads write only scalar `LoggedValue`s and `PublishedValue`s, with one thread
@@ -494,7 +494,7 @@ Rules:
 - `define()` or `TypeDefinition()` returns the type name as a string literal: a
   `std::string_view` or `const char*` to storage that outlives the program. Only these
   cost nothing at snapshot time. The function runs again in every snapshot, once per
-  instance and container element, `tryTakeSnapshot()` included, so a returned
+  instance and container element, so a returned
   `std::string` is built each time and allocates once the name outgrows the
   small-string buffer (15 characters in libstdc++).
 - The type name and the field names follow the [name rules](#names): non-empty, no
@@ -537,50 +537,53 @@ If a sink throws from `onSchema()`, `startLogging()` rethrows and leaves the cha
 queues are allocated last: if that throws (`std::bad_alloc`), the schema stays frozen with
 its pool, nothing is published, and calling `startLogging()` again retries the allocation. `startLogging()` also works without sinks:
 a sink added later receives the schema inside `addDataSink()`. `isLoggingStarted()` reports the
-state. The first `takeSnapshot()` or `tryTakeSnapshot()` with a sink attached calls
+state. The first `takeSnapshot()` with a sink attached calls
 `startLogging()` implicitly, with its allocations and sink callbacks, which is why an
 explicit `startLogging()` belongs outside the control loop: call it there when the first
 cycle must be real-time too.
 
 ## Taking snapshots
 
-Several threads may call `takeSnapshot()` and `tryTakeSnapshot()` on one channel. They
-take turns on the channel's write mutex from the pool slot to the last push, so each
-sink receives snapshots in the order they were serialized. `tryTakeSnapshot()` checks the
-mutex before the pool: a held mutex reports `blocked` even when the pool is also
-exhausted.
+`takeSnapshot()` is the only call that takes a snapshot, and it is lock-free: except in
+the call that starts logging, it never blocks on a lock, never allocates and never
+throws. Where it would have to wait or allocate it captures nothing and reports why as
+a `SnapshotResult`. Call it from any thread, real-time threads included. (2.x also had
+a blocking `takeSnapshot()`, and called this one `tryTakeSnapshot()`: see
+[MIGRATION.md](MIGRATION.md).)
 
-`tryTakeSnapshot()` exists to be lock-free: except in the call that starts logging, it
-never blocks on a lock and never allocates, and reports every failure as a `SnapshotResult` instead of throwing. Use it on real-time
-threads; `takeSnapshot()` waits and allocates where `tryTakeSnapshot()` gives up.
+Several threads may call `takeSnapshot()` on one channel. They hold the channel's write
+mutex from the pool slot to the last push, so each sink receives snapshots in the order
+they were serialized, and a call that meets another one in progress for longer than the
+2 microsecond spin returns `blocked`: give each snapshot thread its own channel when
+none may be lost. The mutex is checked before the pool: a held mutex reports `blocked`
+even when the pool is also exhausted.
+
 This holds when data_tamer is loaded with `dlopen()` (in a plugin, for example): its one
 thread-local is initial-exec TLS, reserved when the library is loaded, so no warm-up is
 needed. If such a `dlopen()` fails with "cannot allocate memory in static TLS block",
 other libraries used up glibc's static TLS surplus: link data_tamer into the executable
 or set `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=2048` (glibc 2.32 or later).
 
-User code runs inside both variants: the `CustomSerializer` of a `registerCustomValue()`,
-and the `define()` or `TypeDefinition()` of every custom type. That code must not throw.
-An exception it throws anyway, or one SerializeMe throws for a container that another
-thread changed without `scopedWrite()`, leaves `takeSnapshot()`; `tryTakeSnapshot()` is
-`noexcept` and returns `serialize_failed` instead. Either way nothing is queued, the
-channel stays usable, and the throw has allocated on the calling thread.
+User code runs inside it: the `CustomSerializer` of a `registerCustomValue()`, and the
+`define()` or `TypeDefinition()` of every custom type. That code must not throw. An
+exception it throws anyway, or one SerializeMe throws for a container that another
+thread changed without `scopedWrite()`, does not leave `takeSnapshot()`, which is
+`noexcept`: it returns `serialize_failed`. Nothing is queued, the channel stays usable,
+and the throw has allocated on the calling thread.
 
-| | `takeSnapshot()` | `tryTakeSnapshot()` |
-|---|---|---|
-| Before `startLogging()` | returns `no_sinks` without a sink; calls `startLogging()` otherwise, and throws what it throws | returns `no_sinks` without a sink (real-time); otherwise calls `startLogging()`, not real-time, and returns `start_failed` if it throws (the next call retries) |
-| Write mutex held by a writer or another snapshot | spins 2 us, then blocks | spins 2 us, then returns `blocked` |
-| Write mutex held by the calling thread | returns `blocked` | returns `blocked` |
-| Payload larger than the slot | grows the slot (allocates) | returns `oversize` |
-| Use from a real-time thread | no | yes |
+| Situation | `takeSnapshot()` |
+|---|---|
+| Before `startLogging()` | returns `no_sinks` without a sink (real-time); otherwise calls `startLogging()`, not real-time, and returns `start_failed` if it throws (the next call retries) |
+| Write mutex held by a writer or another snapshot | spins 2 us, then returns `blocked` |
+| Write mutex held by the calling thread | returns `blocked` at once |
+| Payload larger than the slot | returns `oversize`: the slot never grows |
+| Every pool slot still held by the sinks | returns `pool_exhausted` |
 
-Both return a `SnapshotResult`. The result of `takeSnapshot()` may be ignored: `stats()`
+The result may be ignored (it is not `[[nodiscard]]`): `stats()`
 counts the calls and the `ok` and `partial` results, `pool_exhausted`, `oversize`,
 `serialize_failed` and `blocked` have counters of their own, and `attempts - accepted`
-covers `rejected` and `no_sinks` (and `start_failed` of `tryTakeSnapshot()`; see
-[Monitoring](#monitoring-one-struct-per-channel-one-per-sink)). The result of
-`tryTakeSnapshot()` is `[[nodiscard]]`, because it gives up where `takeSnapshot()` would
-wait. `accepted(result)` (`channel.hpp`, `constexpr`, real-time safe) is true for `ok` and
+covers `rejected`, `no_sinks` and `start_failed` (see
+[Monitoring](#monitoring-one-struct-per-channel-one-per-sink)). `accepted(result)` (`channel.hpp`, `constexpr`, real-time safe) is true for `ok` and
 `partial`, the results `stats().accepted` counts: count the others in the loop and read
 `stats()` afterwards for the reason.
 
@@ -590,11 +593,11 @@ wait. `accepted(result)` (`channel.hpp`, `constexpr`, real-time safe) is true fo
 | `partial` | Captured, but some sinks refused it because their `SinkWorker` is stopped. | Check `stats().dropped_by_sink`; `start()` the worker or detach it. |
 | `rejected` | Captured, but every sink refused it (every worker stopped). | Same as `partial`. |
 | `no_sinks` | No sink attached; nothing captured. Before `startLogging()` the schema stays open. | Attach a sink. |
-| `start_failed` | `tryTakeSnapshot()` called `startLogging()`, which threw (a sink's `onSchema()`, an allocation, a call from a sink callback); nothing captured. `takeSnapshot()` throws instead. | Fix the cause; the next call retries. |
+| `start_failed` | The call had to run `startLogging()`, which threw (a sink's `onSchema()`, an allocation, a call from a sink callback); nothing captured. | Call `startLogging()` yourself to see the exception; fix the cause. The next call retries. |
 | `pool_exhausted` | Sinks still hold every pool slot; the sample is lost for every sink. | Raise `setPoolCapacity()`, or fix the slow sink. |
-| `oversize` | `tryTakeSnapshot()`: the payload outgrew the slot. | Raise `setPayloadCapacity()`. |
-| `blocked` | `tryTakeSnapshot()`: a writer or another snapshot held the write mutex past the spin budget. Either variant: the calling thread holds it. | Publish the value with `createPublishedValue()`, which takes no mutex. Otherwise shorten `scopedWrite()` scopes and pointer guards; release them before a snapshot. |
-| `serialize_failed` | `tryTakeSnapshot()`: a serializer threw; nothing captured. A `CustomSerializer` or a type's `define()`/`TypeDefinition()` failed, or another thread changed a container without `scopedWrite()` (a data race, which can also crash). | Make the serializer not throw; write such variables inside `scopedWrite()`. |
+| `oversize` | The payload outgrew the slot (a vector or a text grew after `startLogging()`); nothing captured, and so on every call until it shrinks. | Call `setPayloadCapacity()` with room for the largest payload, before `startLogging()`. |
+| `blocked` | A writer or another snapshot held the write mutex past the spin budget, or the calling thread holds it itself. | Publish the value with `createPublishedValue()`, which takes no mutex. Otherwise shorten `scopedWrite()` scopes and pointer guards; release them before a snapshot. |
+| `serialize_failed` | A serializer threw; nothing captured. A `CustomSerializer` or a type's `define()`/`TypeDefinition()` failed, or another thread changed a container without `scopedWrite()` (a data race, which can also crash). | Make the serializer not throw; write such variables inside `scopedWrite()`. |
 
 On a real-time thread, count these outcomes and report them from another thread. Do not
 log, allocate or retry inside the loop.
@@ -877,7 +880,7 @@ recorder->stop();
   every message: reliable, transient-local, depth 1, so late subscribers get it. It is
   published when a channel starts logging, from the thread calling `startLogging()` or
   `addDataSink()`. Call `startLogging()` before the control loop, or the first
-  `takeSnapshot()` or `tryTakeSnapshot()` makes that DDS write.
+  `takeSnapshot()` makes that DDS write.
 - `<prefix>/data` (`data_tamer_msgs/Snapshot`) carries one message per snapshot, or
   `<prefix>/data_batch` (`data_tamer_msgs/SnapshotBatch`) carries batches when
   `aggregate` is true.
@@ -955,10 +958,9 @@ Derive from `DataTamer2::DataSink` and implement the two protected callbacks, pl
     ran;
   - `ChannelsRegistry::addDefaultSink()` of that worker when that `addDataSink()` throws
     for one of the registry's channels (the call is undone);
-  - `startLogging()`, and so the first `takeSnapshot()` (`tryTakeSnapshot()` returns
-    `start_failed` instead), of a channel that worker is
-    attached to, also after a failed start that announced the schema to it (retry
-    from another thread).
+  - `startLogging()` of a channel that worker is attached to, also after a failed
+    start that announced the schema to it (retry from another thread). The first
+    `takeSnapshot()` of such a channel returns `start_failed` instead of throwing.
 
   The rest works from a callback, because it waits only for other workers or for a
   snapshot in progress: registration, `unregister()`, `removeDataSink()`,
@@ -1051,7 +1053,7 @@ Every snapshot queued in any sink, or retained by one, holds a slot. By default 
 has as many slots as fit in 8 MiB (`SnapshotPool::kDefaultBytes`), at least 64 and at
 most 1024 (`SnapshotPool::defaultCapacity()`, from the slot's payload reservation): one
 second at 1 kHz for a payload under 8 KB, 256 ms for 32 KB. Most programs keep it. The
-cap keeps a refused `tryTakeSnapshot()` short, because it reads every slot (about 7 us
+cap keeps a refused `takeSnapshot()` short, because it reads every slot (about 7 us
 with 1024 slots and cold caches). For a sink that stalls longer, size the pool in time,
 before `startLogging()`:
 
@@ -1076,9 +1078,10 @@ bytes of length plus its elements. `startLogging()` reserves, per slot:
 - otherwise (a `std::vector` or a variable-size custom type is registered, or a value was
   unregistered before `startLogging()`): `max(2 x payload size at startLogging(), 256)`.
 
-`setPayloadCapacity(bytes)` raises that reservation to at least `bytes`. If vectors grow
-at run time past the slot, `tryTakeSnapshot()` returns `oversize` and `takeSnapshot()`
-reallocates the slot. Call `setPayloadCapacity()` with the largest payload you expect.
+`setPayloadCapacity(bytes)` raises that reservation to at least `bytes`. A slot never
+grows after `startLogging()`: if vectors or texts grow at run time past the slot,
+`takeSnapshot()` returns `oversize` and records nothing, until the payload fits again.
+Call `setPayloadCapacity()` with the largest payload you expect.
 
 ### Monitoring: one struct per channel, one per sink
 
@@ -1095,21 +1098,19 @@ copyable.
 
 | Field | Counts |
 |---|---|
-| `attempts` | Every `takeSnapshot()` and `tryTakeSnapshot()` call, whatever it returned |
+| `attempts` | Every `takeSnapshot()` call, whatever it returned |
 | `accepted` | Snapshots at least one sink took: the results `ok` and `partial` |
 | `pool_exhausted` | `pool_exhausted` results (the pool, not a queue, is the bound) |
-| `dropped_oversize` | `oversize` results of `tryTakeSnapshot()` |
-| `serialize_failures` | `serialize_failed` results of `tryTakeSnapshot()` |
-| `payload_reallocations` | Slots `takeSnapshot()` had to grow |
-| `write_lock_contended`, `write_lock_wait_max_ns` | `blocked` results, those of a snapshot inside the caller's own `scopedWrite()` or guard included, and slow `takeSnapshot()` calls; the longest wait |
+| `dropped_oversize` | `oversize` results |
+| `serialize_failures` | `serialize_failed` results |
+| `write_lock_contended` | `blocked` results, those of a snapshot inside the caller's own `scopedWrite()` or guard included |
 | `dropped_by_sink` | One `{sink, dropped}` entry per sink attached at the read, in no promised order: publications it refused because its worker is stopped. `sink` is the worker's address, only to tell entries apart (a removed worker's address can be reused by a new one) |
 
 `attempts - accepted` is what the channel did not hand to any sink. The rate that matters
 for a control loop is `(attempts - accepted) / attempts` over a window: take two reads and
 subtract. A snapshot in flight at the time of a read is counted in `attempts` before it
 is in `accepted`, so a window's difference is approximate by the calls in flight: clamp
-it at zero before you divide. Without calls that threw, `attempts` is the sum over all
-nine results.
+it at zero before you divide. `attempts` is the sum over all nine results.
 
 `worker->stats()` returns a `SinkWorker::Stats`, cumulative over the worker's life
 (`stop()` and `start()` do not reset it):
@@ -1123,8 +1124,8 @@ nine results.
 | Symptom | Where to look |
 |---|---|
 | Samples lost to a full pool | `stats().pool_exhausted`; raise `setPoolCapacity()` or fix the slow sink (`queue_high_water` shows how close it came) |
-| Samples lost to an outgrown slot | `stats().dropped_oversize`, `stats().payload_reallocations` |
-| Writers delayed snapshots | `stats().write_lock_contended`, `stats().write_lock_wait_max_ns` |
+| Samples lost to an outgrown slot | `stats().dropped_oversize`; raise `setPayloadCapacity()` |
+| Samples lost to a writer or another snapshot | `stats().write_lock_contended`; publish the value with `createPublishedValue()` |
 | A stopped worker refused snapshots | `stats().dropped_by_sink` |
 | A sink failed to write | `worker->stats().errors`, `.last_error` |
 | A sink fell behind | `worker->stats().queue_high_water`; for a worker that serves one channel and refused nothing, `accepted` against `delivered` |
@@ -1138,15 +1139,14 @@ The two extra counters cost the snapshot path two atomic increments (`attempts` 
 
 | Call | Real-time safe | Notes |
 |---|---|---|
-| `tryTakeSnapshot()` | yes | Except its first call with a sink before `startLogging()`, which starts logging. `noexcept`. Custom serializers must not allocate, block or throw (a throw returns `serialize_failed`). |
-| `takeSnapshot()` | no | Can block on the write mutex, grow a slot, or call `startLogging()`. |
+| `takeSnapshot()` | yes | Except its first call with a sink before `startLogging()`, which starts logging. `noexcept`. Custom serializers must not allocate, block or throw (a throw returns `serialize_failed`). |
 | scalar `LoggedValue::set()`, `get()` | yes | Wait-free. |
-| non-scalar `LoggedValue::set()`, `get()`, pointer guards | no | Lock the write mutex while a snapshot serializes. |
+| non-scalar `LoggedValue::set()`, `get()`, pointer guards, `scopedWrite()` | no | Lock the write mutex: they wait for a snapshot in progress, and a snapshot that meets them returns `blocked`. |
 | `PublishedValue::set()`, `publish()` | yes | Wait-free: a copy of `T` and one atomic exchange. Not when the copy of `T`, or your writer, allocates or throws. |
 | `trySetEnabled()`, `LogChannel::isEnabled()`, `setEnabled()` and `isEnabled()` of a `LoggedValue` or `PublishedValue` | yes | Lock-free, `noexcept`. `LogChannel::setEnabled()` can throw. |
 | `MCAPRingSink::requestDump()` | yes | One compare-exchange; `noexcept`. |
 | `accepted(SnapshotResult)` | yes | `constexpr`; `noexcept`. |
-| `writeLockContended()`, `writeLockWaitMaxNs()`, `payloadReallocations()`, `droppedOversize()`, `serializeFailures()`, `snapshotAttempts()`, `snapshotsAccepted()`, `poolExhausted()` | yes | Atomic loads; `noexcept`. |
+| `writeLockContended()`, `droppedOversize()`, `serializeFailures()`, `snapshotAttempts()`, `snapshotsAccepted()`, `poolExhausted()` | yes | Atomic loads; `noexcept`. |
 | `registerValue()`, `createLoggedValue()`, `createPublishedValue()`, `unregister()`, `LoggedValue` and `PublishedValue` destructors | no | Control mutex; can wait for a snapshot. |
 | `addDataSink()`, `removeDataSink()`, `startLogging()` | no | Control mutex; run sink callbacks. |
 | `LogChannel::stats()`, `getSchema()` | no | Control mutex. |
@@ -1168,15 +1168,15 @@ the copy assignment of `T` is non-blocking (a struct or array of numbers). Mark 
 
 - `-Wfunction-effects` (Clang, not in `-Wall`) makes each call to a "no" row an
   error with `-Werror`: "function with 'nonblocking' attribute must not call
-  non-'nonblocking' function 'DataTamer2::LogChannel::takeSnapshot'".
+  non-'nonblocking' function 'DataTamer2::LogChannel::startLogging'".
 - `-fsanitize=realtime` on the user's executable (RTSan, Clang 20 or later) aborts at
   the first allocation, lock or system call made under that function, inside data_tamer
-  and custom serializers too, with a prebuilt library as well, and at a call of
-  `takeSnapshot()` or of the `tryTakeSnapshot()` that starts logging. On Linux (ELF)
+  and custom serializers too, with a prebuilt library as well, and at the
+  `takeSnapshot()` that starts logging. On Linux (ELF)
   only, data_tamer tells RTSan about the calls the real-time path makes on purpose
   (releasing the write mutex, waking a sleeping sink worker or a waiting control
   operation or `stop()`), so they are not reported; on other platforms (macOS) RTSan
-  reports the release of the write mutex in the first `tryTakeSnapshot()`. `RTSAN_OPTIONS=halt_on_error=0` reports every distinct stack
+  reports the release of the write mutex in the first `takeSnapshot()`. `RTSAN_OPTIONS=halt_on_error=0` reports every distinct stack
   instead of aborting at the first.
 
 Threads involved:
@@ -1294,9 +1294,12 @@ with another standard library (`docs/wire_format.md`, section 5).
       without `scopedWrite()`.
 - [ ] Called `setCreateNewFileOnReset(false)` on an `MCAPSink` whose recording you keep:
       every reset truncates the file and discards what it held.
-- [ ] Skipped `startLogging()`: the first `takeSnapshot()` or `tryTakeSnapshot()` in the
-      loop then allocates and runs sink callbacks (a DDS write for ROS 2).
-- [ ] Used `takeSnapshot()` on a real-time thread: use `tryTakeSnapshot()`.
+- [ ] Skipped `startLogging()`: the first `takeSnapshot()` in the loop then allocates
+      and runs sink callbacks (a DDS write for ROS 2).
+- [ ] Let a registered vector or text grow after `startLogging()` without
+      `setPayloadCapacity()`: every snapshot returns `oversize` until it fits again.
+- [ ] Expected `takeSnapshot()` to wait for a writer or to throw, as in 2.x: it returns
+      `blocked`, `serialize_failed` or `start_failed`.
 - [ ] Ignored `SnapshotResult` and never read `stats()`: drops stay invisible.
 - [ ] Kept the default pool with a sink that stalls longer than it lasts (1 s at 1 kHz for
       a payload under 8 KB, less for a larger one).
@@ -1305,7 +1308,7 @@ with another standard library (`docs/wire_format.md`, section 5).
       subscriber then grows the publisher's memory without bound.
 - [ ] Released the last `LoggedValue` or `PublishedValue` `shared_ptr`, or called
       `unregister()`, on a real-time thread.
-- [ ] Got `blocked` from `tryTakeSnapshot()` because another thread writes inside
+- [ ] Got `blocked` from `takeSnapshot()` because another thread writes inside
       `scopedWrite()`, a pointer guard or a non-scalar `LoggedValue`: publish that
       value with `createPublishedValue()`.
 - [ ] Wrote one `PublishedValue` from two threads at once, or read a field of the

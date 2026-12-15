@@ -160,14 +160,14 @@ TEST(ChannelControl, WithoutSinksNothingFreezesUntilStartLogging)
   channel->startLogging();  // idempotent
 }
 
-TEST(ChannelControl, FirstTryTakeSnapshotStartsLoggingThenAllocatesNothing)
+TEST(ChannelControl, FirstTakeSnapshotStartsLoggingThenAllocatesNothing)
 {
   auto channel = LogChannel::create("control");
   auto sink = controlSink();
   uint64_t value = 42;
   channel->registerValue("value", &value);
   channel->addDataSink(sink);
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   EXPECT_TRUE(channel->isLoggingStarted());
   EXPECT_EQ(sink->registrations, 1u);
   std::array<SnapshotResult, 3> results{};
@@ -175,7 +175,7 @@ TEST(ChannelControl, FirstTryTakeSnapshotStartsLoggingThenAllocatesNothing)
     DataTamerTest::AllocCounter::Scope scope;
     for(auto& result : results)
     {
-      result = channel->tryTakeSnapshot();
+      result = channel->takeSnapshot();
     }
     EXPECT_EQ(scope.allocations(), 0u);
   }
@@ -188,7 +188,7 @@ TEST(ChannelControl, FirstTryTakeSnapshotStartsLoggingThenAllocatesNothing)
   checkPayloads(*sink, 1);
 }
 
-TEST(ChannelControl, TryTakeSnapshotWithoutSinksKeepsTheSchemaOpenAndAllocatesNothing)
+TEST(ChannelControl, TakeSnapshotWithoutSinksKeepsTheSchemaOpenAndAllocatesNothing)
 {
   auto channel = LogChannel::create("control");
   uint64_t value = 42;
@@ -198,7 +198,7 @@ TEST(ChannelControl, TryTakeSnapshotWithoutSinksKeepsTheSchemaOpenAndAllocatesNo
     DataTamerTest::AllocCounter::Scope scope;
     for(auto& result : results)
     {
-      result = channel->tryTakeSnapshot();
+      result = channel->takeSnapshot();
     }
     EXPECT_EQ(scope.allocations(), 0u);
   }
@@ -210,12 +210,12 @@ TEST(ChannelControl, TryTakeSnapshotWithoutSinksKeepsTheSchemaOpenAndAllocatesNo
   channel->registerValue("late", &value);  // still allowed
   auto sink = controlSink();
   channel->addDataSink(sink);  // seen by the next call, which starts logging
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   EXPECT_EQ(sink->snapshots.size(), 1u);
 }
 
-TEST(ChannelControl, TryTakeSnapshotRetriesAFailedStart)
+TEST(ChannelControl, TakeSnapshotRetriesAFailedStart)
 {
   auto channel = LogChannel::create("control");
   auto sink = controlSink();
@@ -223,10 +223,10 @@ TEST(ChannelControl, TryTakeSnapshotRetriesAFailedStart)
   channel->registerValue("value", &value);
   channel->addDataSink(sink);
   sink->reject_schema = true;
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::start_failed);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::start_failed);
   EXPECT_FALSE(channel->isLoggingStarted());
   sink->reject_schema = false;
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   EXPECT_EQ(sink->registrations, 1u);
   sink.drain();
   EXPECT_EQ(sink->snapshots.size(), 1u);
@@ -390,7 +390,8 @@ TEST(ChannelControl, FailedStartLoggingLeavesTheChannelOpenAndRetryAnnouncesOnce
   channel->addDataSink(failing);
   channel->addDataSink(good);  // Visited first: a retry must not register it twice.
   failing->reject_schema = true;
-  EXPECT_THROW((void)channel->takeSnapshot(), std::runtime_error);
+  EXPECT_THROW(channel->startLogging(), std::runtime_error);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::start_failed);
   EXPECT_FALSE(channel->isLoggingStarted());
   EXPECT_NO_THROW(channel->setPoolCapacity(4));  // nothing was frozen
   failing->reject_schema = false;
@@ -582,7 +583,7 @@ TEST(ChannelControl, SerializerExceptionsLeaveEpochAndPoolReusable)
     sink.drain();
     serializer->throw_size = size_pass;
     serializer->throw_serialize = !size_pass;
-    EXPECT_THROW((void)channel->takeSnapshot(), std::runtime_error);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::serialize_failed);
     serializer->throw_size = serializer->throw_serialize = false;
     EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     sink.drain();

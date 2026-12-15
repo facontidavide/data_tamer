@@ -357,7 +357,7 @@ TEST(ChannelsRegistry, AddDefaultSinkReachesExistingChannels)
   EXPECT_EQ(later->getNumberOfSinks(), 1u);
 
   ASSERT_EQ(open_channel->takeSnapshot(), SnapshotResult::ok);
-  ASSERT_EQ(started_channel->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(started_channel->takeSnapshot(), SnapshotResult::ok);
   ASSERT_EQ(later->takeSnapshot(), SnapshotResult::ok);
   sink->drain();
   EXPECT_EQ(journal->schemaCount("open"), 1);
@@ -465,7 +465,7 @@ TEST(ChannelsRegistry, ChannelDefaultsApplyToNewChannelsOnly)
 
 TEST(ChannelsRegistry, ChannelDefaultsPayloadCapacityIsAFloor)
 {
-  // A vector that grows after startLogging(): tryTakeSnapshot() refuses the snapshot
+  // A vector that grows after startLogging(): takeSnapshot() refuses the snapshot
   // when it outgrows the slot, unless the defaults reserved enough.
   for(const size_t floor : { size_t{ 0 }, size_t{ 4096 } })
   {
@@ -479,7 +479,7 @@ TEST(ChannelsRegistry, ChannelDefaultsPayloadCapacityIsAFloor)
     channel->registerValue("values", &values);
     channel->startLogging();
     values.resize(400);  // 3200 bytes, beyond the automatic 256-byte reserve
-    EXPECT_EQ(channel->tryTakeSnapshot(),
+    EXPECT_EQ(channel->takeSnapshot(),
               floor == 0 ? SnapshotResult::oversize : SnapshotResult::ok)
         << "payload floor " << floor;
   }

@@ -74,7 +74,7 @@ using PlatformWriteMutex = std::mutex;
 class WriteMutex
 {
 public:
-  /// Default spin budget of tryLockWithSpin() and lockWithSpin(), in nanoseconds.
+  /// Default spin budget of tryLockWithSpin(), in nanoseconds.
   static constexpr std::int64_t kLockSpinNs = 2000;
 
   WriteMutex() = default;
@@ -122,35 +122,6 @@ public:
       }
     } while(Clock::now() - start < budget);
     return false;
-  }
-
-  /**
-   * @brief Spins like tryLockWithSpin(), then blocks in lock().
-   * @param blocked_wait_ns if not null, receives the nanoseconds spent in lock()
-   *        (0 when the spin succeeded).
-   * @return true if lock() was called; the thread may still not have slept.
-   */
-  bool lockWithSpin(std::int64_t spin_ns = kLockSpinNs,
-                    std::uint64_t* blocked_wait_ns = nullptr)
-  {
-    if(blocked_wait_ns)
-    {
-      *blocked_wait_ns = 0;
-    }
-    if(tryLockWithSpin(spin_ns))
-    {
-      return false;
-    }
-    const auto wait_start = std::chrono::steady_clock::now();
-    lock();
-    if(blocked_wait_ns)
-    {
-      *blocked_wait_ns =
-          std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now() - wait_start)
-                            .count());
-    }
-    return true;
   }
 
 private:

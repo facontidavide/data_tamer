@@ -45,7 +45,7 @@ int main()
       velocities[joint] = 4 * std::cos(phase);
       efforts[joint] = 0.2 * std::sin(phase);
     }
-    (void)channel->tryTakeSnapshot();
+    (void)channel->takeSnapshot();
     if(i == 1000)
     {
       // Real-time safe: one atomic compare-exchange, no allocation. The result is false

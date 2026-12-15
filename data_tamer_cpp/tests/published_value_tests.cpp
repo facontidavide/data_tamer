@@ -132,7 +132,7 @@ TEST(PublishedValue, SetAndSnapshotDoNotAllocate)
       value->set(stateOf(i));
       pair->set({ double(i), double(i) });
       value->setEnabled(value->isEnabled());
-      all_ok = all_ok && channel->tryTakeSnapshot() == SnapshotResult::ok;
+      all_ok = all_ok && channel->takeSnapshot() == SnapshotResult::ok;
     }
     ASSERT_EQ(scope.allocations(), 0u);
   }
@@ -222,14 +222,14 @@ TEST(PublishedValue, AWriterStoppedInTheMiddleOfAWriteDoesNotBlockTheSnapshot)
   ASSERT_TRUE(gate.waitEntered());
   for(int i = 0; i < 3; i++)
   {
-    ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     sink.drain();
     ASSERT_EQ(decode(sink->latestSnapshot().payload).counter, 1u);
     ASSERT_TRUE(PublishedTest::consistent(decode(sink->latestSnapshot().payload)));
   }
   gate.release();
   writer.join();
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   ASSERT_EQ(decode(sink->latestSnapshot().payload).counter, 2u);
   ASSERT_EQ(channel->writeLockContended(), 0u);
@@ -263,7 +263,7 @@ TEST(PublishedValue, ABusyWriterNeverBlocksOrTearsASnapshot)
   State previous_first, previous_second;
   for(int i = 0; i < 20000; i++)
   {
-    not_ok += channel->tryTakeSnapshot() != SnapshotResult::ok;
+    not_ok += channel->takeSnapshot() != SnapshotResult::ok;
     sink.drain();
     const auto payload = sink->latestSnapshot().payload;
     const auto now_first = decode(payload, 0);
@@ -286,7 +286,7 @@ TEST(PublishedValue, ABusyWriterNeverBlocksOrTearsASnapshot)
 
   // The last values published are the ones recorded.
   first->set(stateOf(5));
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   ASSERT_EQ(decode(sink->latestSnapshot().payload, 0).counter, 5u);
 }

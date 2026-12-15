@@ -344,9 +344,6 @@ const ControlCall kWaitingCalls[] = {
   { "startLogging() of a channel it is attached to",
     [](Scene& s) { s.attached->startLogging(); },
     [](Scene& s) { EXPECT_FALSE(s.attached->isLoggingStarted()); } },
-  { "first takeSnapshot() of a channel it is attached to",
-    [](Scene& s) { (void)s.attached->takeSnapshot(); },
-    [](Scene& s) { EXPECT_FALSE(s.attached->isLoggingStarted()); } },
   { "ChannelsRegistry::addDefaultSink() with a started channel",
     [](Scene& s) { s.registry.addDefaultSink(s.worker); },
     [](Scene& s) {
@@ -428,17 +425,22 @@ TEST(WorkerLifecycle, ControlCallsBehindAWaitForTheirOwnWorkerThrowLogicError)
 #endif
 
 // After a failed start that reached the worker, a retry from its callback throws too
-// (it would lock in reverse order); from the test thread it works.
+// (it would lock in reverse order), and the first takeSnapshot(), which never throws,
+// returns having started nothing; from the test thread both work.
 TEST(WorkerLifecycle, CallbacksCannotRetryAStartThatAnnouncedToTheirWorker)
 {
   struct Start
   {
     const char* name;
     void (*call)(LogChannel&);
+    Outcome in_callback;
   };
-  const Start starts[] = { { "startLogging()", [](LogChannel& c) { c.startLogging(); } },
-                           { "first takeSnapshot()",
-                             [](LogChannel& c) { (void)c.takeSnapshot(); } } };
+  const Start starts[] = {
+    { "startLogging()", [](LogChannel& c) { c.startLogging(); }, Outcome::LogicError },
+    { "first takeSnapshot()",
+      [](LogChannel& c) { EXPECT_EQ(c.takeSnapshot(), SnapshotResult::start_failed); },
+      Outcome::Returned }
+  };
   for(const auto& start : starts)
   {
     SCOPED_TRACE(start.name);
@@ -456,9 +458,9 @@ TEST(WorkerLifecycle, CallbacksCannotRetryAStartThatAnnouncedToTheirWorker)
       EXPECT_THROW(retried->startLogging(), std::runtime_error);
       ASSERT_EQ(feed->takeSnapshot(), SnapshotResult::ok);
       ASSERT_TRUE(waitFor([&] { return sink->outcome != Outcome::NotCalled; }));
-      EXPECT_EQ(sink->outcome, Outcome::LogicError);
+      EXPECT_EQ(sink->outcome, start.in_callback);
       EXPECT_FALSE(retried->isLoggingStarted());
-      EXPECT_NO_THROW(start.call(*retried));
+      EXPECT_NO_THROW(retried->startLogging());
       EXPECT_TRUE(retried->isLoggingStarted());
     });
   }

@@ -284,18 +284,15 @@ int main(int argc, char** argv)
 
   printPercentiles(durations);
   const auto stats = channel->stats();
-  std::printf("write_lock_contended=%llu write_lock_wait_max_ns=%llu\n",
-              (unsigned long long)stats.write_lock_contended,
-              (unsigned long long)stats.write_lock_wait_max_ns);
+  std::printf("write_lock_contended=%llu\n",
+              (unsigned long long)stats.write_lock_contended);
   uint64_t attachment_drops = 0;
   for(const auto& entry : stats.dropped_by_sink)
   {
     attachment_drops += entry.dropped;
   }
-  std::printf("pool_exhausted=%llu payload_reallocations=%llu dropped_oversize=%llu "
-              "attachment_drops=%llu\n",
+  std::printf("pool_exhausted=%llu dropped_oversize=%llu attachment_drops=%llu\n",
               (unsigned long long)stats.pool_exhausted,
-              (unsigned long long)stats.payload_reallocations,
               (unsigned long long)stats.dropped_oversize,
               (unsigned long long)attachment_drops);
   std::printf("allocations per call after warm-up: %.4f\n",

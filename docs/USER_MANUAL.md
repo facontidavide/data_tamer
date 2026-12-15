@@ -49,7 +49,7 @@ as one text value: a `str` in Python, a string in TypeScript and Foxglove, a
 `std::string_view` in C++ when you pass a string callback (see
 [Reading the data](#reading-the-data)). Things to know:
 
-- `tryTakeSnapshot()` doesn't grow its slot: a text longer than the slot drops the
+- `takeSnapshot()` doesn't grow its slot: a text longer than the slot drops the
   whole snapshot as `oversize`, numbers included. Call `setPayloadCapacity()` with room
   for the longest text.
 - Assigning a `std::string` allocates once it outgrows its capacity. In a real-time loop,
@@ -65,7 +65,7 @@ character. A `const char*` doesn't register: use a `std::string_view`.
 ### When you can register
 
 Register everything before the first snapshot. The schema freezes at `channel->startLogging()`,
-or at the first `takeSnapshot()` or `tryTakeSnapshot()` that finds a sink attached, and registering a new name
+or at the first `takeSnapshot()` that finds a sink attached, and registering a new name
 after that throws `std::runtime_error`. A name you unregistered can be registered again
 after the freeze, but only with its original type, because it reuses its slot.
 
@@ -183,14 +183,15 @@ To keep several values consistent with each other, write them in one transaction
 }
 ```
 
-The snapshot thread sees all of the writes or none. Keep transactions short, because the
-snapshot thread waits for them.
+The snapshot thread sees all of the writes or none. Keep transactions short: a snapshot
+never waits for one, so a snapshot that meets a transaction in progress returns
+`blocked` and records nothing.
 
 ### Without ever blocking the snapshot
 
 A transaction, a pointer guard and the `set()` of a non-scalar `LoggedValue` hold the
-channel's write mutex. While they do, `takeSnapshot()` waits and `tryTakeSnapshot()`
-gives up with `blocked`. A `PublishedValue` avoids both:
+channel's write mutex. While they do, `takeSnapshot()` gives up with `blocked`. A
+`PublishedValue` takes no mutex:
 
 ```cpp
 struct Target { double x = 0, y = 0, speed = 0; };  // with a TypeDefinition
@@ -213,41 +214,42 @@ in one struct: that replaces the transaction.
 - For a single number, a scalar `LoggedValue` is cheaper.
 
 If the other threads of a channel write only scalar `LoggedValue`s and
-`PublishedValue`s, and one thread takes the snapshots, `tryTakeSnapshot()` never
+`PublishedValue`s, and one thread takes the snapshots, `takeSnapshot()` never
 returns `blocked`.
 
 ## Real-time use
 
-`tryTakeSnapshot()` exists to be lock-free: once logging started, it never blocks on a
-lock and never allocates, so a real-time loop can call it every cycle. Do the work that
-allocates before the loop, and call `tryTakeSnapshot()` inside it:
+`takeSnapshot()` is lock-free: once logging started, it never blocks on a lock, never
+allocates and never throws, so a real-time loop can call it every cycle. Do the work
+that allocates before the loop, and call `takeSnapshot()` inside it:
 
 ```cpp
 // before the loop, on a normal thread
 channel->startLogging();  // freeze the schema, allocate, announce to the sinks
 
 // inside the loop
-if(!DataTamer2::accepted(channel->tryTakeSnapshot()))  // ok or partial
+if(!DataTamer2::accepted(channel->takeSnapshot()))  // ok or partial
 {
   ++snapshot_failures;  // count it, report it from another thread
 }
 ```
 
-Without a sink, `tryTakeSnapshot()` returns `no_sinks`, in real time. Without
-`startLogging()`, the first `tryTakeSnapshot()` with a sink attached calls it, as
-`takeSnapshot()` does: that call allocates and runs the sinks' `onSchema()`, so it is not
-real-time (RealtimeSanitizer reports it), and if it fails it returns `start_failed` and
-the next call tries again. Call `startLogging()` before the loop when the first cycle must
+Without a sink, `takeSnapshot()` returns `no_sinks`, in real time. Without
+`startLogging()`, the first `takeSnapshot()` with a sink attached calls it: that call
+allocates and runs the sinks' `onSchema()`, so it is not real-time (RealtimeSanitizer
+reports it), and if it fails it returns `start_failed` and the next call tries again. Call `startLogging()` before the loop when the first cycle must
 be real-time too.
 
-Where `takeSnapshot()` would wait for a writer or grow a slot, `tryTakeSnapshot()` gives up
-and returns `blocked` or `oversize`. It reports every failure as a `SnapshotResult` and
-doesn't throw: an exception from a custom serializer inside it becomes `serialize_failed`
-(the throw itself allocates: fix the serializer). Several threads may take snapshots of
-one channel: they take turns on its write mutex, and `tryTakeSnapshot()` returns
-`blocked` while another snapshot holds it.
-`tryTakeSnapshot()` doesn't allocate when data_tamer is loaded with `dlopen()` either, in
-a plugin for example.
+Where it would have to wait for a writer or grow a slot, `takeSnapshot()` gives up and
+returns `blocked` or `oversize`: a slot never grows after `startLogging()`, so call
+`setPayloadCapacity()` first when vectors or texts will grow. It reports every failure
+as a `SnapshotResult` and doesn't throw: an exception from a custom serializer inside
+it becomes `serialize_failed` (the throw itself allocates: fix the serializer). Several
+threads may take snapshots of one channel: they take turns on its write mutex, and
+`takeSnapshot()` returns `blocked` while another snapshot holds it.
+`takeSnapshot()` doesn't allocate when data_tamer is loaded with `dlopen()` either, in
+a plugin for example. There is no blocking variant: 2.x had one under this name and
+called the lock-free one `tryTakeSnapshot()` (see [MIGRATION.md](MIGRATION.md)).
 
 With Clang 20 or later the compiler and RealtimeSanitizer can check your loop. The
 real-time calls of data_tamer are marked `[[clang::nonblocking]]`; mark your cycle the
@@ -257,20 +259,20 @@ same way:
 void controlCycle() noexcept [[clang::nonblocking]]
 {
   velocity->set(v);
-  (void)channel->tryTakeSnapshot();
+  (void)channel->takeSnapshot();
 }
 ```
 
 - `-Wfunction-effects` reports, at compile time, a call in it that is not nonblocking:
-  `takeSnapshot()`, a registration, a non-scalar `LoggedValue::set()`. The `set()` of a
+  `startLogging()`, a registration, a non-scalar `LoggedValue::set()`. The `set()` of a
   `PublishedValue` of numbers (a struct, an array) passes.
 - `-fsanitize=realtime` (RTSan) reports, at run time, every allocation, lock and system
-  call made inside it, data_tamer's included, also with a prebuilt data_tamer, and
-  `takeSnapshot()`. On Linux (ELF) only, the few that data_tamer makes on purpose are
+  call made inside it, data_tamer's included, also with a prebuilt data_tamer, and the
+  `takeSnapshot()` that starts logging. On Linux (ELF) only, the few that data_tamer makes on purpose are
   not reported: releasing the write mutex to a writer that waits for it, and waking a
   sleeping sink worker, or a control operation or `stop()` that waits for the
   snapshot. Elsewhere (macOS) RTSan reports the release of the write mutex in the
-  first `tryTakeSnapshot()`. A custom serializer that allocates is always reported.
+  first `takeSnapshot()`. A custom serializer that allocates is always reported.
 
 The pool is sized for you: as many slots as fit in 8 MiB, at least 64 and at most 1024.
 With a payload under 8 KB (1000 doubles) that is 1024 slots, one second at 1 kHz, longer
@@ -542,17 +544,17 @@ headers. It forward-declares the types and includes nothing.
 
 ### Snapshots are missing from the recording
 
-Check what `takeSnapshot()` or `tryTakeSnapshot()` returns:
+Check what `takeSnapshot()` returns:
 
 | Result | Cause | Fix |
 |---|---|---|
 | `pool_exhausted` | A slow sink holds every slot of the pool. | Raise `setPoolCapacity()`, or make the sink faster. |
 | `partial`, `rejected` | Some or all sinks are stopped. | `start()` the worker, or detach it. |
 | `no_sinks` | No sink is attached. | Attach one. |
-| `oversize` | A vector outgrew the slot (`tryTakeSnapshot()` only). | Raise `setPayloadCapacity()`. |
-| `blocked` | A writer or another snapshot held the write mutex too long (`tryTakeSnapshot()`), or the calling thread holds it itself (both). | Publish the value with `createPublishedValue()`, which takes no mutex; otherwise shorten `scopedWrite()` scopes and release guards before a snapshot. |
-| `serialize_failed` | A serializer threw inside `tryTakeSnapshot()` (`takeSnapshot()` lets the exception through): a custom serializer failed, or another thread changed a vector without `scopedWrite()`, so it no longer fit. | Fix the serializer; write shared variables inside `scopedWrite()`. |
-| `start_failed` | The first `tryTakeSnapshot()` called `startLogging()`, which threw (a sink's `onSchema()`, an allocation); `takeSnapshot()` throws instead. | Fix the sink; the next call retries. |
+| `oversize` | A vector or a text outgrew the slot, which never grows after `startLogging()`. Every snapshot fails until it fits again. | Call `setPayloadCapacity()` with room for the largest payload, before `startLogging()`. |
+| `blocked` | A writer or another snapshot held the write mutex too long, or the calling thread holds it itself. | Publish the value with `createPublishedValue()`, which takes no mutex; otherwise shorten `scopedWrite()` scopes and release guards before a snapshot. |
+| `serialize_failed` | A serializer threw: a custom serializer failed, or another thread changed a vector without `scopedWrite()`, so it no longer fit. | Fix the serializer; write shared variables inside `scopedWrite()`. |
+| `start_failed` | The first `takeSnapshot()` called `startLogging()`, which threw (a sink's `onSchema()`, an allocation). | Call `startLogging()` yourself to see the exception; fix the sink. The next call retries. |
 
 For totals over time, read the counters from a non real-time thread:
 
@@ -604,7 +606,7 @@ history the ring holds now.
 
 ### The first iteration of the control loop is slow
 
-The first `takeSnapshot()` or `tryTakeSnapshot()` called `startLogging()`: it allocated
+The first `takeSnapshot()` called `startLogging()`: it allocated
 the pool and called the sinks, which for ROS 2 means a DDS write. Call `channel->startLogging()` before the loop.
 
 ### `dlopen()` fails with "cannot allocate memory in static TLS block"
@@ -645,8 +647,10 @@ Yes. A disabled value costs one bit per snapshot and no payload.
 
 ### Is `takeSnapshot()` safe on a real-time thread?
 
-No. It can block on a writer, allocate a larger slot, or call `startLogging()`. Use
-`tryTakeSnapshot()`, as shown in [Real-time use](#real-time-use).
+Yes, once logging started: it never blocks, allocates or throws, and returns a
+`SnapshotResult` that says why when it recorded nothing. Call `startLogging()` before
+the loop, as shown in [Real-time use](#real-time-use). (In 2.x it was not: the
+lock-free call was `tryTakeSnapshot()`.)
 
 ### Can one sink serve several channels?
 

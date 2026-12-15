@@ -141,7 +141,7 @@ static void DT_SnapshotWithTransactionWriter(benchmark::State& state)
   snapshotWithWriter(state, true);
 }
 
-// tryTakeSnapshot() of 100 doubles that another thread rewrites as fast as it can:
+// takeSnapshot() of 100 doubles that another thread rewrites as fast as it can:
 // with LoggedValue::set(), which takes the write mutex, and with PublishedValue::set(),
 // which swaps buffers. "blocked/op" is the share of snapshots that returned `blocked`.
 enum class ArrayWriter
@@ -151,7 +151,7 @@ enum class ArrayWriter
   published
 };
 
-static void trySnapshotWithArrayWriter(benchmark::State& state, ArrayWriter kind)
+static void snapshotWithArrayWriter(benchmark::State& state, ArrayWriter kind)
 {
   using Array = std::array<double, 100>;
   auto registry = ChannelsRegistry();
@@ -189,26 +189,26 @@ static void trySnapshotWithArrayWriter(benchmark::State& state, ArrayWriter kind
   uint64_t blocked = 0;
   for(auto _ : state)
   {
-    blocked += channel->tryTakeSnapshot() == SnapshotResult::blocked;
+    blocked += channel->takeSnapshot() == SnapshotResult::blocked;
   }
   run = false;
   writer.join();
   state.counters["blocked/op"] = double(blocked) / double(state.iterations());
 }
 
-static void DT_TrySnapshotArrayNoWriter(benchmark::State& state)
+static void DT_SnapshotArrayNoWriter(benchmark::State& state)
 {
-  trySnapshotWithArrayWriter(state, ArrayWriter::none);
+  snapshotWithArrayWriter(state, ArrayWriter::none);
 }
 
-static void DT_TrySnapshotLoggedValueWriter(benchmark::State& state)
+static void DT_SnapshotArrayLoggedValueWriter(benchmark::State& state)
 {
-  trySnapshotWithArrayWriter(state, ArrayWriter::logged);
+  snapshotWithArrayWriter(state, ArrayWriter::logged);
 }
 
-static void DT_TrySnapshotPublishedValueWriter(benchmark::State& state)
+static void DT_SnapshotArrayPublishedValueWriter(benchmark::State& state)
 {
-  trySnapshotWithArrayWriter(state, ArrayWriter::published);
+  snapshotWithArrayWriter(state, ArrayWriter::published);
 }
 
 static void DT_WriteMutexTryLock(benchmark::State& state)
@@ -231,53 +231,6 @@ static void DT_StdMutexTryLock(benchmark::State& state)
     benchmark::DoNotOptimize(acquired);
     mutex.unlock();
   }
-}
-
-static void DT_WriteMutexSpinThenLock(benchmark::State& state)
-{
-  WriteMutex mutex;
-  std::atomic_bool run{ true };
-  std::atomic<uint64_t> requested{ 0 };
-  std::atomic<uint64_t> held{ 0 };
-  const auto hold = std::chrono::microseconds(state.range(0));
-  std::thread writer([&] {
-    uint64_t handled = 0;
-    while(run.load(std::memory_order_relaxed))
-    {
-      const uint64_t request = requested.load(std::memory_order_acquire);
-      if(request == handled)
-      {
-        std::this_thread::yield();
-        continue;
-      }
-      mutex.lock();
-      held.store(request, std::memory_order_release);
-      const auto deadline = std::chrono::steady_clock::now() + hold;
-      while(std::chrono::steady_clock::now() < deadline)
-      {
-      }
-      mutex.unlock();
-      handled = request;
-    }
-  });
-
-  uint64_t blocked = 0;
-  for(auto _ : state)
-  {
-    state.PauseTiming();
-    const uint64_t request = requested.fetch_add(1, std::memory_order_release) + 1;
-    while(held.load(std::memory_order_acquire) != request)
-    {
-      std::this_thread::yield();
-    }
-    state.ResumeTiming();
-    blocked += mutex.lockWithSpin();
-    mutex.unlock();
-  }
-  run.store(false, std::memory_order_relaxed);
-  writer.join();
-  state.counters["blocked/op"] = double(blocked) / double(state.iterations());
-  state.SetLabel("writer busy-hold; time is lock acquisition after handoff");
 }
 
 static void DT_SnapshotPoolTryAcquire(benchmark::State& state)
@@ -369,12 +322,11 @@ BENCHMARK(DT_MultiSink)->Arg(1)->Arg(2)->Arg(4);
 BENCHMARK(DT_LoggedValueSet)->Arg(10)->Arg(100)->Arg(1000);
 BENCHMARK(DT_SnapshotWithWriter);
 BENCHMARK(DT_SnapshotWithTransactionWriter);
-BENCHMARK(DT_TrySnapshotArrayNoWriter);
-BENCHMARK(DT_TrySnapshotLoggedValueWriter);
-BENCHMARK(DT_TrySnapshotPublishedValueWriter);
+BENCHMARK(DT_SnapshotArrayNoWriter);
+BENCHMARK(DT_SnapshotArrayLoggedValueWriter);
+BENCHMARK(DT_SnapshotArrayPublishedValueWriter);
 BENCHMARK(DT_WriteMutexTryLock);
 BENCHMARK(DT_StdMutexTryLock);
-BENCHMARK(DT_WriteMutexSpinThenLock)->ArgName("hold_us")->Arg(0)->Arg(1)->Arg(5);
 BENCHMARK(DT_SnapshotPoolTryAcquire)->ArgName("busy_slots")->Arg(0)->Arg(32)->Arg(63);
 BENCHMARK(DT_SnapshotRefCloneDestroy);
 BENCHMARK(DT_SnapshotPoolRoundTrip2Consumers);

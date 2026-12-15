@@ -51,7 +51,9 @@ inline constexpr bool is_atomic_scalar_v = details::is_atomic_scalar<T>::value;
  *
  * Scalars (see is_atomic_scalar_v) are stored in a std::atomic: set() and get() are
  * wait-free. Other types are accessed under the channel's write mutex, like
- * LogChannel::scopedWrite(), so they block while a snapshot serializes.
+ * LogChannel::scopedWrite(): they block while a snapshot serializes, and a snapshot
+ * taken while they hold it returns `blocked`. For those prefer a PublishedValue, which
+ * takes no lock.
  *
  * A lone set() is never torn. Values that must be captured together belong in one
  * struct, or inside a LogChannel::scopedWrite() transaction.
@@ -92,8 +94,8 @@ public:
   /**
    * Read/write access to a non-scalar value (scalars: use set() and get()). The
    * guard holds the channel's write mutex while it lives, and nests inside
-   * scopedWrite(). The snapshot thread waits for it: keep the scope short and free
-   * of blocking calls.
+   * scopedWrite(). A snapshot taken while it lives returns `blocked`: keep the scope
+   * short and free of blocking calls.
    */
   [[nodiscard]] MutablePtr<T> getMutablePtr();
 

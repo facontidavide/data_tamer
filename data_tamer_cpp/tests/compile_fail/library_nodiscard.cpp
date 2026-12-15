@@ -62,13 +62,7 @@ void useResults(const std::shared_ptr<DataTamer2::SnapshotPool>& pool,
 #else
   (void)channel.getNumberOfSinks();
 #endif
-  // takeSnapshot() may be ignored (stats() counts every outcome); tryTakeSnapshot()
-  // may not: it gives up where takeSnapshot() would wait (`blocked`, `oversize`).
+  // The result of takeSnapshot() may be ignored: stats() counts every outcome.
   channel.takeSnapshot();
-#ifdef DT_IGNORE_TRY_TAKE_SNAPSHOT
-  channel.tryTakeSnapshot();
-#else
-  (void)channel.tryTakeSnapshot();
-#endif
 }
 }  // namespace probe

@@ -100,16 +100,14 @@ TEST(SerializeMeSize, SnapshotOfAnArrayOfVariableSizeElementsFitsItsSlot)
   EXPECT_EQ(recording.payloadSize(), kPairBytes);
 }
 
-TEST(SerializeMeSize, RealTimeSnapshotOfAnArrayOfVariableSizeElementsDoesNotThrow)
+TEST(SerializeMeSize, SnapshotOfAnArrayOfVariableSizeElementsIsAccepted)
 {
   DataTamerTest::Recording recording;
   auto pair = makePair();
   recording.channel->registerValue("pair", &pair);
   recording.channel->startLogging();
 
-  DataTamer2::SnapshotResult result = DataTamer2::SnapshotResult::rejected;
-  EXPECT_NO_THROW(result = recording.channel->tryTakeSnapshot());
-  EXPECT_EQ(result, DataTamer2::SnapshotResult::ok);
+  EXPECT_EQ(recording.channel->takeSnapshot(), DataTamer2::SnapshotResult::ok);
 }
 
 TEST(SerializeMeSize, VectorOfPaddedStructsIsSizedByWhatIsWritten)

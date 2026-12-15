@@ -10,8 +10,8 @@ directory, and the `.mcap` files open in [PlotJuggler](https://github.com/facont
 1. [T01_hello_mcap.cpp](T01_hello_mcap.cpp): register borrowed doubles, take snapshots, close an MCAP file.
 2. [T02_custom_types.cpp](T02_custom_types.cpp): vectors, arrays, a local TypeDefinition and a vendor TypeDefinitionTrait.
 3. [T03_channels_and_registry.cpp](T03_channels_and_registry.cpp): a 1 kHz controller and 10 Hz planner, shared sinks and toggles.
-4. [T04_realtime_loop.cpp](T04_realtime_loop.cpp): prepare with startLogging, use tryTakeSnapshot, count failures and read stats outside the loop.
-5. [T05_threads.cpp](T05_threads.cpp): a sensor thread, atomic LoggedValue updates and consistent scopedWrite transactions.
+4. [T04_realtime_loop.cpp](T04_realtime_loop.cpp): prepare with startLogging, use takeSnapshot, count failures and read stats outside the loop.
+5. [T05_threads.cpp](T05_threads.cpp): a sensor thread, atomic LoggedValue updates and a PublishedValue struct that a snapshot never waits for.
 6. [T06_flight_recorder.cpp](T06_flight_recorder.cpp): keep recent history in MCAPRingSink and dump around a fault.
 7. [T07_custom_sink.cpp](T07_custom_sink.cpp): decode snapshots with the standalone parser into a small CSV file.
 8. [T08_mcap_reader.cpp](T08_mcap_reader.cpp): read T01's recording and print counts per time series.

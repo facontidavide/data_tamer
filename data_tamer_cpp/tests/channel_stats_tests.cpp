@@ -106,7 +106,7 @@ TEST(ChannelStats, CountersMatchEveryResultOfAScriptedSequence)
   expect(channel->takeSnapshot(), SnapshotResult::no_sinks);
   auto refusing = manual<SchemaRefusingSink>();
   channel->addDataSink(refusing);
-  expect(channel->tryTakeSnapshot(), SnapshotResult::start_failed);
+  expect(channel->takeSnapshot(), SnapshotResult::start_failed);
   channel->removeDataSink(refusing);
   channel->addDataSink(a);
   expect(channel->takeSnapshot(), SnapshotResult::ok);  // starts logging
@@ -122,19 +122,19 @@ TEST(ChannelStats, CountersMatchEveryResultOfAScriptedSequence)
   // B and A both hold.
   for(int i = 0; i < 3; ++i)
   {
-    expect(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    expect(channel->takeSnapshot(), SnapshotResult::ok);
   }
-  expect(channel->tryTakeSnapshot(), SnapshotResult::pool_exhausted);
+  expect(channel->takeSnapshot(), SnapshotResult::pool_exhausted);
   expect(channel->takeSnapshot(), SnapshotResult::pool_exhausted);
   a.drain();
   b.drain();
 
   value->set(std::vector<double>(1024, 3.0));
-  expect(channel->tryTakeSnapshot(), SnapshotResult::oversize);
+  expect(channel->takeSnapshot(), SnapshotResult::oversize);
   value->set(std::vector<double>{ 1.0 });
 
   flaky_serializer->fail = true;
-  expect(channel->tryTakeSnapshot(), SnapshotResult::serialize_failed);
+  expect(channel->takeSnapshot(), SnapshotResult::serialize_failed);
   flaky_serializer->fail = false;
 
   SnapshotResult probe = SnapshotResult::ok;
@@ -142,10 +142,10 @@ TEST(ChannelStats, CountersMatchEveryResultOfAScriptedSequence)
     // stats() takes the control mutex, which must not be taken inside a
     // scopedWrite(): read the counters after the scope.
     const auto transaction = channel->scopedWrite();
-    std::thread([&] { probe = channel->tryTakeSnapshot(); }).join();
+    std::thread([&] { probe = channel->takeSnapshot(); }).join();
   }
   expect(probe, SnapshotResult::blocked);
-  expect(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  expect(channel->takeSnapshot(), SnapshotResult::ok);
 
   // Every result of the script was exercised, and the counters add up.
   for(auto result :
@@ -176,20 +176,17 @@ TEST(ChannelStats, ExistingCountersKeepTheirMeaning)
   auto sink = manual<CountingSink>();
   channel->addDataSink(sink);
   ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
-  value->set(std::vector<double>(1024, 3.0));
-  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);  // grows the second slot
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::pool_exhausted);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::pool_exhausted);
   sink.drain();
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::oversize);
+  value->set(std::vector<double>(1024, 3.0));
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::oversize);
   const auto stats = channel->stats();
   EXPECT_EQ(stats.pool_exhausted, channel->poolExhausted());
   EXPECT_EQ(stats.pool_exhausted, 1u);
-  EXPECT_EQ(stats.payload_reallocations, channel->payloadReallocations());
-  EXPECT_EQ(stats.payload_reallocations, 1u);
   EXPECT_EQ(stats.dropped_oversize, channel->droppedOversize());
   EXPECT_EQ(stats.dropped_oversize, 1u);
   EXPECT_EQ(stats.write_lock_contended, channel->writeLockContended());
-  EXPECT_EQ(stats.write_lock_wait_max_ns, channel->writeLockWaitMaxNs());
   EXPECT_EQ(stats.attempts, 4u);
   EXPECT_EQ(stats.accepted, 2u);
 }
@@ -252,15 +249,15 @@ TEST(ChannelStats, TheSnapshotPathStillAllocatesNothing)
   auto sink = manual<CountingSink>();
   channel->addDataSink(sink);
   channel->startLogging();
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   {
     DataTamerTest::AllocCounter::Scope scope;
     for(int i = 0; i < 4; ++i)
     {
-      ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+      ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     }
-    EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::pool_exhausted);
+    EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::pool_exhausted);
     EXPECT_EQ(scope.allocations(), 0u);
   }
   EXPECT_EQ(channel->snapshotAttempts(), 6u);
@@ -292,7 +289,7 @@ TEST(ChannelStats, CountersAreExactWhileAnotherThreadReadsThem)
   uint64_t accepted = 0;
   for(uint64_t i = 0; i < kCalls; ++i)
   {
-    accepted += channel->tryTakeSnapshot() == SnapshotResult::ok;
+    accepted += channel->takeSnapshot() == SnapshotResult::ok;
   }
   done = true;
   reader.join();
@@ -398,7 +395,7 @@ TEST(SinkWorkerStats, ThreadedWorkerCountsEverythingItDelivers)
   uint64_t accepted = 0;
   for(int i = 0; i < 5000; ++i)
   {
-    accepted += channel->tryTakeSnapshot() == SnapshotResult::ok;
+    accepted += channel->takeSnapshot() == SnapshotResult::ok;
   }
   sink.drain();
   const auto stats = sink.worker->stats();
@@ -427,7 +424,7 @@ TEST(ChannelStats, RefusedLastPushWhileAnotherSinkAcceptsIsPartial)
   {
     // The single pool slot comes back each round: the refused push released its
     // reference, and the accepting sink gives its own up when it drains.
-    ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::partial) << "round " << round;
+    ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::partial) << "round " << round;
     first.drain();
     const auto stats = channel->stats();
     EXPECT_EQ(stats.attempts, round);
@@ -440,18 +437,18 @@ TEST(ChannelStats, RefusedLastPushWhileAnotherSinkAcceptsIsPartial)
   EXPECT_EQ(first.worker->stats().delivered, 3u);
 }
 
-TEST(ChannelStats, ACallThatThrowsCountsAsAnAttemptOnly)
+TEST(ChannelStats, ACallThatFailsToStartCountsAsAnAttemptOnly)
 {
   auto channel = LogChannel::create("stats");
   uint64_t value = 1;
   channel->registerValue("value", &value);
   auto refusing = manual<SchemaRefusingSink>();
   channel->addDataSink(refusing);
-  EXPECT_THROW((void)channel->takeSnapshot(), std::runtime_error);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::start_failed);
   auto stats = channel->stats();
   EXPECT_EQ(stats.attempts, 1u);
   EXPECT_EQ(stats.accepted, 0u);
-  EXPECT_THROW((void)channel->takeSnapshot(), std::runtime_error);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::start_failed);
   stats = channel->stats();
   EXPECT_EQ(stats.attempts, 2u);
   EXPECT_EQ(stats.accepted, 0u);

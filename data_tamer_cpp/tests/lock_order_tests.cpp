@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -82,49 +83,56 @@ struct Scene
 };
 }  // namespace
 
-// A control operation inside a transaction, while takeSnapshot() waits for that
-// transaction: the operation must not wait for the snapshot.
-TEST(LockOrder, ControlOperationInsideATransactionWhileASnapshotWaits)
+// A control operation inside a transaction, after a snapshot gave up on that
+// transaction: the snapshot holds nothing the operation waits for.
+TEST(LockOrder, ControlOperationInsideATransactionAfterASnapshotWasBlocked)
 {
   for(const auto control : kControls)
   {
     SCOPED_TRACE(name(control));
     expectFinishes([control] {
       Scene scene;
-      SnapshotResult result = SnapshotResult::rejected;
-      std::optional<ObservedThread> snapshot;
+      SnapshotResult during = SnapshotResult::rejected;
       {
         auto tx = scene.channel->scopedWrite();
-        snapshot.emplace([&] { result = scene.channel->takeSnapshot(); });
-        ASSERT_TRUE(snapshot->sleeps()) << "the snapshot must wait for the transaction";
+        std::thread([&] { during = scene.channel->takeSnapshot(); }).join();
         scene.run(control);
       }
-      snapshot.reset();
-      // Without its sink the channel takes nothing; otherwise the snapshot happened.
-      EXPECT_EQ(result, control == Control::RemoveSink ? SnapshotResult::no_sinks :
-                                                         SnapshotResult::ok);
+      EXPECT_EQ(during, SnapshotResult::blocked);
+      // Without its sink the channel takes nothing; otherwise the snapshot happens.
+      EXPECT_EQ(scene.channel->takeSnapshot(), control == Control::RemoveSink ?
+                                                   SnapshotResult::no_sinks :
+                                                   SnapshotResult::ok);
     });
   }
 }
 
-// Three threads: a writer that queries the channel inside its transaction, a
-// snapshot waiting for that writer, and a control operation waiting for snapshots.
-TEST(LockOrder, ConstQueryInsideATransactionWhileAControlOperationWaits)
+// Three threads: a writer that queries the channel inside its transaction, snapshots
+// that give up on that writer, and a control operation waiting for snapshots.
+TEST(LockOrder, ConstQueryInsideATransactionWhileAControlOperationRuns)
 {
   for(const auto control : kControls)
   {
     SCOPED_TRACE(name(control));
     expectFinishes([control] {
       Scene scene;
-      std::optional<ObservedThread> snapshot, controller;
+      std::atomic<bool> stop{ false };
+      std::optional<ObservedThread> controller;
+      std::thread snapshots([&] {
+        while(!stop.load(std::memory_order_relaxed))
+        {
+          (void)scene.channel->takeSnapshot();
+        }
+      });
       {
         auto tx = scene.channel->scopedWrite();
-        snapshot.emplace([&] { (void)scene.channel->takeSnapshot(); });
-        ASSERT_TRUE(snapshot->sleeps()) << "the snapshot must wait for the transaction";
         controller.emplace([&] { scene.run(control); });
         (void)controller->sleeps();  // gives it time to reach its wait, if it has one
         EXPECT_FALSE(scene.channel->getSchema().fields.empty());  // takes control_mutex
       }
+      controller.reset();
+      stop = true;
+      snapshots.join();
     });
   }
 }
@@ -172,8 +180,8 @@ TEST(LockOrder, StartLoggingInsideATransaction)
 }
 
 // A thread holding its own transaction or guard can't take a snapshot of the
-// channel: both variants return `blocked` (counted as contention) instead of
-// waiting for themselves, and capture nothing.
+// channel: takeSnapshot() returns `blocked` (counted as contention) instead of
+// waiting for itself, and captures nothing.
 TEST(LockOrder, SnapshotInsideOwnTransactionOrGuardIsBlocked)
 {
   expectFinishes([] {
@@ -184,13 +192,13 @@ TEST(LockOrder, SnapshotInsideOwnTransactionOrGuardIsBlocked)
     {
       auto tx = channel->scopedWrite();
       EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::blocked);  // starts logging
-      EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::blocked);
+      EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::blocked);
     }
     EXPECT_TRUE(channel->isLoggingStarted());
     {
       auto guard = value->getMutablePtr();
       EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::blocked);
-      EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::blocked);
+      EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::blocked);
     }
     {
       auto guard = value->getConstPtr();

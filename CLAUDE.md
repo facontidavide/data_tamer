@@ -244,23 +244,26 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
   and `-Werror` with `DATA_TAMER_WERROR=ON` (presets and CI). The MCAP headers are a
   SYSTEM include directory.
 - The real-time path allocates nothing, takes no blocking lock, does no I/O and does not
-  throw. It covers `tryTakeSnapshot()` once logging started and what it reaches
+  throw. It covers `takeSnapshot()` once logging started and what it reaches
   (`SnapshotPool::tryAcquire`, `WriteMutex::tryLockWithSpin`, `ValuePtr` serialization,
   `SinkWorker::tryPush` and its per-channel queue, filled by one producer at a time
   under the channel's write mutex, and the `ValueSourceFn` of each PublishedValue),
   scalar `LoggedValue::set()`/`get()`, `PublishedValue::set()`/`publish()` (as far as
   the copy of `T` and the user's writer are), `trySetEnabled()`, `accepted()` and `MCAPRingSink::requestDump()`. Tests assert it
   with `AllocCounter::Scope` (`tests/alloc_counter.hpp`): add one when you touch these
-  paths. Before logging started, `tryTakeSnapshot()` without a sink reads the atomic
+  paths. Before logging started, `takeSnapshot()` without a sink reads the atomic
   `sink_count` and returns `no_sinks`, real-time as well; with a sink, its first call
-  runs `startLogging()` (a throw returns `start_failed`) and is not real-time, like
-  `takeSnapshot()`: `details::notifyBlockingCall()` reports it to RTSan.
-  `takeSnapshot()` may block and grow a slot; keep the two variants distinct. Nothing is
-  thrown out of the real-time path: `tryTakeSnapshot()` is `noexcept`, and
+  runs `startLogging()` (a throw returns `start_failed`) and is not real-time:
+  `details::notifyBlockingCall()` reports it to RTSan.
+  `takeSnapshot()` is the only snapshot call (2.x had a blocking one under this name
+  and this one as `tryTakeSnapshot()`): it never waits for the write mutex past the
+  spin (`blocked`), never grows a slot (`oversize`) and never throws. Do not add a
+  blocking or growing path back. Nothing is
+  thrown out of the real-time path: `takeSnapshot()` is `noexcept`, and
   `takeSnapshotImpl()` catches
   around the sizing and serialization of the values, where a serializer may throw (user
   code, or SerializeMe when a container changed size outside `scopedWrite()`), and
-  returns `serialize_failed`; `takeSnapshot()` rethrows. That catch, on a fault path, is
+  returns `serialize_failed`. That catch, on a fault path, is
   the only place a throw may happen (the throw allocates). The real-time path makes no
   futex call unless a control operation or a `stop()` registered as waiting
   (`details::WaiterCount` in `src/waiter_count.hpp`, `tests/rt_syscall_tests.cpp`),
@@ -279,7 +282,7 @@ DATA_TAMER_UPDATE_GOLDEN=1 \
 - The real-time API (the "yes" rows of the Threading table in `docs/llm_user_manual.md`
   and `NsecSinceEpoch()`) is `noexcept` and `DATA_TAMER_NONBLOCKING` (`details/abi.hpp`:
   `[[clang::nonblocking]]` on Clang 20 or later) on the declaration and the out-of-line
-  definition (`tryTakeSnapshot()` catches what a serializer throws). Clang infers the
+  definition (`takeSnapshot()` catches what a serializer throws). Clang infers the
   attribute for the scalar `LoggedValue::set()`/`get()` and for `PublishedValue::set()`
   of a `T` whose copy assignment is non-blocking. A new real-time function gets the macro, a call in
   `tests/compile_fail/nonblocking_caller.cpp` and one in `cycle()` of

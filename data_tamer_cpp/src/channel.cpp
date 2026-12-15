@@ -154,16 +154,14 @@ struct LogChannel::Pimpl
   std::unordered_map<std::string, size_t> registered_values;
   std::shared_ptr<ChannelSharedState> shared = std::make_shared<ChannelSharedState>();
   std::atomic<uint64_t> write_lock_contended{ 0 };
-  std::atomic<uint64_t> write_lock_wait_max_ns{ 0 };
   ActiveMask active_mask;  // write mutex held; independent of retained slots
   // A series had a source at some time: snapshots look for them. Write mutex held.
   bool has_sources = false;
   size_t payload_capacity = 0;
   size_t pool_capacity = 0;  // 0: SnapshotPool::defaultCapacity() at startLogging()
-  std::atomic<uint64_t> payload_reallocations{ 0 };
   std::atomic<uint64_t> dropped_oversize{ 0 };
   std::atomic<uint64_t> serialize_failures{ 0 };
-  std::atomic<uint64_t> attempts{ 0 };  // takeSnapshot()/tryTakeSnapshot() calls
+  std::atomic<uint64_t> attempts{ 0 };  // takeSnapshot() calls
   std::atomic<uint64_t> accepted{ 0 };  // ... that at least one sink took
   std::shared_ptr<SnapshotPool> pool;
   Schema schema;
@@ -260,7 +258,7 @@ struct LogChannel::Pimpl
   // with the mask rebuilt. When every value is fixed-size, exactly the payload
   // with all of them enabled (one disabled now may be enabled later). Otherwise
   // twice the current payload and at least 256 bytes, so that containers can
-  // grow before tryTakeSnapshot() reports `oversize`. payload_capacity is a floor.
+  // grow before takeSnapshot() reports `oversize`. payload_capacity is a floor.
   size_t initialPayloadCapacity() const
   {
     const bool fixed = std::all_of(series.begin(), series.end(), [](const auto& value) {
@@ -309,7 +307,7 @@ struct LogChannel::Pimpl
   static constexpr size_t kMaxSinks = LogChannel::kMaxSinks;
   std::array<std::unique_ptr<SinkLink>, kMaxSinks> sinks;
   std::array<std::atomic<SinkLink*>, kMaxSinks> published_sinks{};
-  // Links in `sinks`, for tryTakeSnapshot() before logging started: it reads it
+  // Links in `sinks`, for takeSnapshot() before logging started: it reads it
   // without control_mutex. Written with control_mutex held, by countSinks().
   std::atomic<size_t> sink_count{ 0 };
   // Workers addDataSink() is announcing to with control_mutex released: another
@@ -911,11 +909,6 @@ uint64_t LogChannel::writeLockContended() const noexcept DATA_TAMER_NONBLOCKING
   return _p->write_lock_contended.load(std::memory_order_relaxed);
 }
 
-uint64_t LogChannel::writeLockWaitMaxNs() const noexcept DATA_TAMER_NONBLOCKING
-{
-  return _p->write_lock_wait_max_ns.load(std::memory_order_relaxed);
-}
-
 uint64_t LogChannel::poolExhausted() const noexcept DATA_TAMER_NONBLOCKING
 {
   // startLogging() creates the pool before it sets logging_started and never replaces
@@ -1006,11 +999,6 @@ ChannelDefaults::Sizes ChannelDefaults::resolve() const
     throw std::length_error("Snapshot pool capacity is too large");
   }
   return sizes;
-}
-
-uint64_t LogChannel::payloadReallocations() const noexcept DATA_TAMER_NONBLOCKING
-{
-  return _p->payload_reallocations.load(std::memory_order_relaxed);
 }
 
 uint64_t LogChannel::droppedOversize() const noexcept DATA_TAMER_NONBLOCKING
@@ -1181,24 +1169,7 @@ void LogChannel::startLogging()
   _p->logging_started.store(true, std::memory_order_release);
 }
 
-SnapshotResult LogChannel::takeSnapshot(std::chrono::nanoseconds timestamp)
-{
-  // Not real-time safe, also when it neither waits nor allocates: RTSan reports it in a
-  // [[clang::nonblocking]] caller.
-  details::notifyBlockingCall("DataTamer2::LogChannel::takeSnapshot");
-  _p->attempts.fetch_add(1, std::memory_order_relaxed);
-  if(!_p->logging_started.load(std::memory_order_acquire))
-  {
-    if(getNumberOfSinks() == 0)
-    {
-      return SnapshotResult::no_sinks;  // nothing to deliver to: stay open
-    }
-    startLogging();
-  }
-  return takeSnapshotImpl(timestamp, false);
-}
-
-SnapshotResult LogChannel::tryTakeSnapshot(std::chrono::nanoseconds timestamp) noexcept
+SnapshotResult LogChannel::takeSnapshot(std::chrono::nanoseconds timestamp) noexcept
     DATA_TAMER_NONBLOCKING
 {
   _p->attempts.fetch_add(1, std::memory_order_relaxed);
@@ -1210,11 +1181,11 @@ SnapshotResult LogChannel::tryTakeSnapshot(std::chrono::nanoseconds timestamp) n
     }
 #if defined(DATA_TAMER_HAS_NONBLOCKING)
 #pragma clang diagnostic push
-    // Not real-time, as in takeSnapshot(): the first call with a sink starts logging.
-    // RTSan reports it in a [[clang::nonblocking]] caller.
+    // Not real-time: the first call with a sink starts logging. RTSan reports it in a
+    // [[clang::nonblocking]] caller.
 #pragma clang diagnostic ignored "-Wfunction-effects"
 #endif
-    details::notifyBlockingCall("DataTamer2::LogChannel::tryTakeSnapshot");
+    details::notifyBlockingCall("DataTamer2::LogChannel::takeSnapshot");
     try
     {
       startLogging();
@@ -1227,11 +1198,10 @@ SnapshotResult LogChannel::tryTakeSnapshot(std::chrono::nanoseconds timestamp) n
 #pragma clang diagnostic pop
 #endif
   }
-  return takeSnapshotImpl(timestamp, true);
+  return takeSnapshotImpl(timestamp);
 }
 
-SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
-                                            bool real_time)
+SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp) noexcept
 {
   // Without sinks, return before touching the pool or the write mutex. The links
   // are loaded again inside the epoch.
@@ -1245,8 +1215,6 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
   // The write mutex before the epoch: a control operation waiting for the epoch
   // (it may run inside a transaction) never waits for a snapshot that waits for it.
   auto& write_mutex = _p->shared->write_mutex;
-  uint64_t blocked_wait_ns = 0;
-  bool blocked = false;
   if(!write_mutex.try_lock())
   {
     // A thread that holds the write mutex (scopedWrite() or a guard) fails try_lock()
@@ -1256,32 +1224,15 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
       _p->write_lock_contended.fetch_add(1, std::memory_order_relaxed);
       return SnapshotResult::blocked;
     }
-    if(real_time)
+    if(!write_mutex.tryLockWithSpin(WriteMutex::kLockSpinNs))
     {
-      if(!write_mutex.tryLockWithSpin(WriteMutex::kLockSpinNs))
-      {
-        _p->write_lock_contended.fetch_add(1, std::memory_order_relaxed);
-        return SnapshotResult::blocked;
-      }
-    }
-    else
-    {
-      blocked = write_mutex.lockWithSpin(WriteMutex::kLockSpinNs, &blocked_wait_ns);
+      _p->write_lock_contended.fetch_add(1, std::memory_order_relaxed);
+      return SnapshotResult::blocked;
     }
   }
   // Held until the last push: producers, when several threads take snapshots, are
   // serialized over the pool scan, the active mask and the single-producer queues.
   std::lock_guard<WriteMutex> write_lock(write_mutex, std::adopt_lock);
-  if(blocked)
-  {
-    _p->write_lock_contended.fetch_add(1, std::memory_order_relaxed);
-    auto previous = _p->write_lock_wait_max_ns.load(std::memory_order_relaxed);
-    while(previous < blocked_wait_ns &&
-          !_p->write_lock_wait_max_ns.compare_exchange_weak(previous, blocked_wait_ns,
-                                                            std::memory_order_relaxed))
-    {
-    }
-  }
   Pimpl::EpochGuard guard(*_p);
 
   std::array<Pimpl::SinkLink*, Pimpl::kMaxSinks> links{};
@@ -1316,26 +1267,18 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
   {
     _p->acquireSources();
   }
-  // The serializers, called to size and to serialize, are the only code on the real-time
-  // path that can throw: user code, or SerializeMe when a container changed size outside
-  // scopedWrite(). tryTakeSnapshot() is noexcept: it counts the exception and returns
-  // serialize_failed. takeSnapshot() rethrows it, like its own throws (a slot that
-  // cannot grow). Either way the guards above release the slot, the epoch and the write
-  // mutex, in that order.
+  // The serializers, called to size and to serialize, are the only code on this path
+  // that can throw: user code, or SerializeMe when a container changed size outside
+  // scopedWrite(). The exception is counted and the result is serialize_failed. The
+  // guards above release the slot, the epoch and the write mutex, in that order.
   try
   {
-    // The RT path sizes against the slot: no length_error, no allocation.
-    const auto payload_size =
-        real_time ? _p->payloadSize(snapshot.payload.capacity()) : _p->payloadSize();
+    // Sized against the slot: no length_error, no allocation.
+    const auto payload_size = _p->payloadSize(snapshot.payload.capacity());
     if(payload_size > snapshot.payload.capacity())
     {
-      if(real_time)
-      {
-        _p->dropped_oversize.fetch_add(1, std::memory_order_relaxed);
-        return SnapshotResult::oversize;
-      }
-      snapshot.payload.reserve(checkedDouble(payload_size));
-      _p->payload_reallocations.fetch_add(1, std::memory_order_relaxed);
+      _p->dropped_oversize.fetch_add(1, std::memory_order_relaxed);
+      return SnapshotResult::oversize;
     }
     snapshot.payload.resize(payload_size);
     SerializeMe::SpanBytes payload_buffer(snapshot.payload);
@@ -1350,10 +1293,6 @@ SnapshotResult LogChannel::takeSnapshotImpl(std::chrono::nanoseconds timestamp,
   }
   catch(...)
   {
-    if(!real_time)
-    {
-      throw;
-    }
     _p->serialize_failures.fetch_add(1, std::memory_order_relaxed);
     return SnapshotResult::serialize_failed;
   }

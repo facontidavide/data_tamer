@@ -22,7 +22,7 @@ int main()
   channel->registerValue("velocities", &velocities);
   channel->registerValue("efforts", &efforts);
   // On this normal thread: freeze the schema, allocate, and announce to sinks.
-  // The first tryTakeSnapshot() would do it otherwise, not in real time.
+  // The first takeSnapshot() would do it otherwise, not in real time.
   channel->startLogging();
 
   uint64_t missed = 0;
@@ -38,9 +38,10 @@ int main()
       velocities[joint] = 4 * std::cos(phase);
       efforts[joint] = 0.2 * std::sin(phase);
     }
-    // takeSnapshot() may wait for a writer or grow a slot. This call gives up.
-    // Count failures: printing, retrying or allocating here would delay control.
-    if(!DataTamer2::accepted(channel->tryTakeSnapshot()))
+    // takeSnapshot() never waits, allocates or throws: where it would have to, it
+    // captures nothing and says why. Count failures: printing, retrying or allocating
+    // here would delay control.
+    if(!DataTamer2::accepted(channel->takeSnapshot()))
     {
       ++missed;
     }

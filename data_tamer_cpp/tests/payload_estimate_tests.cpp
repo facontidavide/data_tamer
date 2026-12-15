@@ -53,7 +53,7 @@ TEST(PayloadEstimate, VectorOfPaddedStructsFitsASlotOfExactlyItsSize)
   channel->startLogging();
   items.resize(100);
 
-  EXPECT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  EXPECT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   recording.sink.drain();
   EXPECT_EQ(recording.sink->latestPayloadSize(), payload);
   EXPECT_EQ(channel->stats().dropped_oversize, 0u);
@@ -90,7 +90,7 @@ TEST(PayloadEstimate, ArrayOfPaddedStructsFitsASlotOfExactlyItsSize)
   channel->registerValue("items", &items);
   channel->startLogging();
 
-  ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   sink.drain();
   ASSERT_TRUE(sink->last);
   const auto& payload = sink->last->payload;

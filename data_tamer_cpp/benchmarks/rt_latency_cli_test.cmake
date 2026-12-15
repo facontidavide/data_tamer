@@ -27,7 +27,7 @@ execute_process(
 if(NOT result STREQUAL "0")
     message(FATAL_ERROR "minimal run failed: ${result}, stderr=${error}")
 endif()
-foreach(counter write_lock_contended write_lock_wait_max_ns pool_exhausted payload_reallocations dropped_oversize attachment_drops)
+foreach(counter write_lock_contended pool_exhausted dropped_oversize attachment_drops)
     if(NOT output MATCHES "${counter}=[0-9]+")
         message(FATAL_ERROR "missing ${counter}: ${output}")
     endif()

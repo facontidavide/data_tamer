@@ -45,7 +45,7 @@ visualize your logs offline or in real-time.
 
 - **Serialization schema is created at run-time**: no need to do code generation.
 - **Suitable for real-time applications**: very low latency (on the side of the callee);
-  once logging started (`startLogging()` before the loop), `tryTakeSnapshot()` neither
+  once logging started (`startLogging()` before the loop), `takeSnapshot()` neither
   blocks nor allocates. With Clang 20 or later, the real-time API is
   `[[clang::nonblocking]]`, so `-Wfunction-effects` and RealtimeSanitizer check your
   control loop.

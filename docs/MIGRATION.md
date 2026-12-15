@@ -1,3 +1,58 @@
+# Migrating from 2.x to 3.0
+
+3.0 has one call that takes a snapshot, `takeSnapshot()`, and it is the lock-free one:
+it never blocks, allocates or throws once logging started. The blocking variant of 2.x
+is gone, and `tryTakeSnapshot()` with it. The recorded data doesn't change: 2.x and 3.0
+write the same schemas and payloads, and every decoder reads both.
+
+Coming from 1.x, follow [Migrating from 1.x to 2.0](#migrating-from-1x-to-20) below
+first, then this section.
+
+1. Rebuild every binary that links libdata_tamer: 3.0 is a new ABI
+   (`libdata_tamer.so.3`).
+2. Replace `tryTakeSnapshot()` with `takeSnapshot()`. Nothing else changes for these
+   calls, except that the result is no longer `[[nodiscard]]`.
+3. Review every call that was already `takeSnapshot()`. It compiles unchanged, but
+   where 2.x waited, allocated or threw, 3.0 records nothing and returns a
+   `SnapshotResult` that says why:
+
+   | Situation | 2.x `takeSnapshot()` | 3.0 `takeSnapshot()` | What to do |
+   |---|---|---|---|
+   | Another thread is inside `scopedWrite()`, a pointer guard, or the `set()`/`get()` of a non-scalar `LoggedValue` | waited for it | spins for 2 microseconds, then returns `blocked` | Publish the value with `createPublishedValue()` (below), or accept the lost sample and watch `stats().write_lock_contended` |
+   | Another thread is taking a snapshot of the same channel | waited for it | the same: `blocked` | One channel per snapshot thread when none may be lost |
+   | The payload outgrew its slot (a vector or a text grew after `startLogging()`) | grew the slot, allocating | returns `oversize`, on every call until the payload fits again | Call `setPayloadCapacity()` with the largest payload, before `startLogging()` |
+   | A serializer threw | let the exception through | returns `serialize_failed` | Fix the serializer; `stats().serialize_failures` counts them |
+   | First call with a sink, and `startLogging()` threw | let the exception through | returns `start_failed`; the next call retries | Call `startLogging()` yourself before the loop: it still throws |
+
+   A loop that ignored the result keeps running, but may record less than before:
+   check `accepted(result)`, or read `channel->stats()` from another thread
+   (`attempts - accepted`).
+4. Remove uses of `LogChannel::writeLockWaitMaxNs()`, `payloadReallocations()` and the
+   `Stats` fields `write_lock_wait_max_ns` and `payload_reallocations`: nothing waits
+   or reallocates any more. `write_lock_contended` now counts exactly the `blocked`
+   results.
+
+To stop losing snapshots to a writer thread altogether, move what it writes into a
+`PublishedValue` (new in 3.0): the writer swaps buffers with the snapshot instead of
+locking, so `takeSnapshot()` never returns `blocked` because of it.
+
+```cpp
+// 2.x: the writer holds the write mutex, the snapshot waits or gives up
+{
+  auto tx = channel->scopedWrite();
+  position = p;
+  velocity = v;
+}
+
+// 3.0: one struct, published whole; no lock on either side
+struct JointSample { double position = 0, velocity = 0; };  // with a TypeDefinition
+auto joint = channel->createPublishedValue<JointSample>("joint");
+joint->set({ p, v });
+```
+
+`scopedWrite()`, the guards and non-scalar `LoggedValue`s still work as before on the
+writer's side. See [Without ever blocking the snapshot](USER_MANUAL.md#without-ever-blocking-the-snapshot).
+
 # Migrating from 1.x to 2.0
 
 This guide is for code written against data_tamer 1.x (1.0.4 and earlier). 2.0 breaks both
@@ -241,9 +296,8 @@ if(!DataTamer2::accepted(channel->takeSnapshot()))
 `channel->stats()` counts the calls (`attempts`) and the snapshots a sink took
 (`accepted`: `ok` and `partial`). `pool_exhausted`, `oversize` and `serialize_failed` have
 counters of their own (`pool_exhausted`, `dropped_oversize`, `serialize_failures`), and
-`blocked` is in `write_lock_contended`, with the `takeSnapshot()` calls that waited.
-`rejected` and `no_sinks` have none (nor `start_failed`, which only `tryTakeSnapshot()`
-returns): `attempts - accepted` covers them with the others.
+`blocked` is in `write_lock_contended`. `rejected`, `no_sinks` and `start_failed` have
+none: `attempts - accepted` covers them with the others.
 
 `getActiveFlags()` is removed. A sink reads the mask of each snapshot from
 `Snapshot::active_mask`; the application asks `channel->isEnabled(id)`, or
@@ -252,10 +306,13 @@ returns): `attempts - accepted` covers them with the others.
 2.0 adds `startLogging()`, which freezes the schema, allocates the snapshot pool and sends
 the schema to the sinks. The first `takeSnapshot()` calls it for you, so 1.x code needs no
 change. Call it yourself before the loop when the first iteration must be fast, or with
-`ROS2PublisherSink`, which publishes the schemas from `startLogging()`. A real-time loop
-calls the new `tryTakeSnapshot()`, which never blocks or allocates, except in its first
-call with a sink, which starts logging: call `startLogging()` before the loop when the first
-cycle must be real-time (see [Real-time use](USER_MANUAL.md#real-time-use)).
+`ROS2PublisherSink`, which publishes the schemas from `startLogging()`. 2.0 and 2.1
+also had `tryTakeSnapshot()` for real-time loops, which never blocks or allocates,
+except in its first call with a sink, which starts logging. Since 3.0 `takeSnapshot()`
+itself behaves that way and `tryTakeSnapshot()` is gone (see
+[Migrating from 2.x to 3.0](#migrating-from-2x-to-30)): call `startLogging()` before the
+loop when the first cycle must be real-time (see
+[Real-time use](USER_MANUAL.md#real-time-use)).
 
 ## Writing values from other threads
 

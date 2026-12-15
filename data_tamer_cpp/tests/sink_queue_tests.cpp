@@ -161,20 +161,20 @@ TEST(SinkQueue, FixedPayloadFanoutAndRefusalDoNotAllocate)
     DataTamerTest::AllocCounter::Scope scope;
     for(int i = 0; i < 100; ++i)
     {
-      successes += channel->tryTakeSnapshot() == SnapshotResult::ok;
+      successes += channel->takeSnapshot() == SnapshotResult::ok;
       stopped.drain();
       running.drain();
     }
     stopped.worker->stop();  // Manual delivery: no thread to join
     for(int i = 0; i < 200; ++i)
     {
-      partials += channel->tryTakeSnapshot() == SnapshotResult::partial;
+      partials += channel->takeSnapshot() == SnapshotResult::partial;
       running.drain();
     }
     stopped.worker->start();
     for(int i = 0; i < 100; ++i)
     {
-      successes += channel->tryTakeSnapshot() == SnapshotResult::ok;
+      successes += channel->takeSnapshot() == SnapshotResult::ok;
       stopped.drain();
       running.drain();
     }
@@ -708,7 +708,7 @@ struct CountingChannels
   SnapshotResult take(size_t i)
   {
     ++counters[i];
-    return channels[i]->tryTakeSnapshot();
+    return channels[i]->takeSnapshot();
   }
 
   /// Sink callback (deliverer only): files the snapshot's counter under its
@@ -1006,14 +1006,14 @@ TEST(SinkQueue, QueueAttachedDuringAPassIsServedWithoutAnotherPush)
   refusing->refuse = false;
   const auto b_hash = b->getSchema().hash;
 
-  ASSERT_EQ(a->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(a->takeSnapshot(), SnapshotResult::ok);
   {
     std::unique_lock lock(mutex);
     ASSERT_TRUE(
         condition.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
   }
   b->startLogging();  // attaches B's queue on `sink` while its pass is gated
-  ASSERT_EQ(b->tryTakeSnapshot(), SnapshotResult::ok);
+  ASSERT_EQ(b->takeSnapshot(), SnapshotResult::ok);
   {
     std::lock_guard lock(mutex);
     released = true;
@@ -1041,7 +1041,7 @@ TEST(SinkQueue, DrainFreesTheQueueOfADetachedChannel)
   channel->startLogging();
   for(int i = 0; i < 5; ++i)
   {
-    ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
   }
   channel->removeDataSink(sink);  // frees the link; the queue keeps its 5
   size_t freed = 0;
@@ -1102,7 +1102,7 @@ TEST(SinkQueue, EverySnapshotWakesAnIdleWorker)
     while(std::chrono::steady_clock::now() < until)
     {
     }
-    ASSERT_EQ(channel->tryTakeSnapshot(), SnapshotResult::ok);
+    ASSERT_EQ(channel->takeSnapshot(), SnapshotResult::ok);
     std::unique_lock lock(mutex);
     ASSERT_TRUE(
         condition.wait_for(lock, std::chrono::seconds(5), [&] { return delivered == n; }))
@@ -1131,7 +1131,7 @@ TEST(SinkQueue, WorkerRemovedAndDestroyedBeforeItsWake)
           for(int n = 0; !done; ++n)
           {
             spinFor(std::chrono::microseconds(n % 40));
-            accepted += channel->tryTakeSnapshot() == SnapshotResult::ok ? 1 : 0;
+            accepted += channel->takeSnapshot() == SnapshotResult::ok ? 1 : 0;
           }
         });
         for(int round = 0; round < 2000; ++round)
@@ -1177,7 +1177,7 @@ TEST(SinkQueue, WorkerReleasedByADrainCallbackBeforeItsWake)
           for(int n = 0; !done; ++n)
           {
             spinFor(std::chrono::microseconds(25 + n % 40));  // the workers fall asleep
-            (void)channel->tryTakeSnapshot();
+            (void)channel->takeSnapshot();
           }
         });
         const auto drainer = std::this_thread::get_id();

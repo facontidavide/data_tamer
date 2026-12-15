@@ -310,7 +310,7 @@ set(DATA_TAMER_NODISCARD_REGEX "ignoring return value|discarding return value")
 
 # Each case of library_nodiscard.cpp and parser_nodiscard.cpp ignores one result.
 foreach(case POOL_TRY_ACQUIRE POOL_ADOPT TO_STR TO_YAML RENDER_SCHEMA REQUEST_DUMP
-             TRY_SET_ENABLED CREATE NUMBER_OF_SINKS TRY_TAKE_SNAPSHOT)
+             TRY_SET_ENABLED CREATE NUMBER_OF_SINKS)
     string(TOLOWER ${case} case_name)
     data_tamer_compile_fail_test(${case_name}_result_is_nodiscard
         library_nodiscard.cpp DT_IGNORE_${case}
@@ -351,7 +351,7 @@ endforeach()
 # is not real-time safe in it is an error.
 check_cxx_compiler_flag(-Wfunction-effects DATA_TAMER_HAS_WFUNCTION_EFFECTS)
 if(DATA_TAMER_HAS_WFUNCTION_EFFECTS)
-    foreach(case TAKE_SNAPSHOT REGISTER_VALUE NON_SCALAR_SET STATS)
+    foreach(case START_LOGGING REGISTER_VALUE NON_SCALAR_SET STATS)
         string(TOLOWER ${case} case_name)
         data_tamer_compile_fail_test(nonblocking_caller_rejects_${case_name}
             nonblocking_caller.cpp DT_${case} OPTIONS -Wfunction-effects

@@ -62,8 +62,8 @@ private:
   WriteTransaction tx_;
 };
 
-/// Mutable counterpart of ConstPtr. The snapshot thread waits while it lives: keep the
-/// scope short and allocation-free.
+/// Mutable counterpart of ConstPtr. A snapshot taken while it lives returns `blocked`:
+/// keep the scope short and allocation-free.
 template <typename T>
 class MutablePtr
 {

@@ -79,7 +79,7 @@ private:
  * callbacks, and it serializes them, so state they alone touch needs no lock.
  *
  * - onSchema() runs on the thread that calls LogChannel::startLogging() (also the first
- *   takeSnapshot() or tryTakeSnapshot() that starts logging) or addDataSink(), when a
+ *   takeSnapshot(), which starts logging) or addDataSink(), when a
  *   channel's schema reaches the sink (again after a re-attach).
  * - onSnapshot() runs on the worker thread (or in drain()), in the order each channel
  *   took its snapshots. A throw is caught and counted (SinkWorker::errors()).
@@ -104,8 +104,8 @@ private:
  * - stop(), start() and drain() of that worker;
  * - addDataSink() of it to a channel whose schema is frozen, or while another thread
  *   attaches it to the same channel; addDefaultSink() when that addDataSink() throws;
- * - startLogging(), and so the first takeSnapshot(), of a channel it is attached to
- *   (the first tryTakeSnapshot() returns `start_failed` instead).
+ * - startLogging() of a channel it is attached to (the first takeSnapshot() of that
+ *   channel returns `start_failed` instead).
  * Operations that wait only for other workers or for a snapshot in progress work.
  * Not detected: cycles through another worker, and a race with a concurrent start.
  * Keep control operations out of callbacks where you can.

@@ -1,7 +1,9 @@
 // T05 Sensor callbacks and snapshots
-// You will learn: share a scalar safely and update related values in one transaction.
+// You will learn: share a scalar and a group of values with a thread that writes them,
+// without ever delaying or failing a snapshot.
 // Run: ./T05_threads then open T05_joint_states.mcap in PlotJuggler
 #include "data_tamer_v2/channel.hpp"
+#include "data_tamer_v2/custom_types.hpp"
 #include "data_tamer_v2/sinks/mcap_sink.hpp"
 
 #include <array>
@@ -10,21 +12,39 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <string_view>
 #include <thread>
+
+namespace robot
+{
+// Values that must be captured together go into one struct.
+struct JointSample
+{
+  std::array<double, 2> positions{}, velocities{}, efforts{};
+};
+
+template <typename AddField>
+std::string_view TypeDefinition(JointSample& sample, AddField& add)
+{
+  add("positions", &sample.positions);
+  add("velocities", &sample.velocities);
+  add("efforts", &sample.efforts);
+  return "JointSample";
+}
+}  // namespace robot
 
 int main()
 {
-  std::array<double, 2> positions{}, velocities{}, efforts{};
   auto mcap = DataTamer2::MCAPSink::create("T05_joint_states.mcap");
   auto channel = DataTamer2::LogChannel::create("controller");
   channel->addDataSink(mcap);
-  // A value another thread writes: a LoggedValue owns its storage, a scalar is atomic,
+  // A number another thread writes: a LoggedValue owns its storage, a scalar is atomic,
   // and it unregisters itself when destroyed.
   auto motor_temperature = channel->createLoggedValue<double>("motor_temperature", 25);
-  // Values that must change together stay plain variables, written in scopedWrite().
-  channel->registerValue("positions", &positions);
-  channel->registerValue("velocities", &velocities);
-  channel->registerValue("efforts", &efforts);
+  // A struct another thread writes: a PublishedValue owns three copies of it. The
+  // writer fills one and swaps it in, so a snapshot never waits for the writer and
+  // records positions, velocities and efforts of one sample, never a mix of two.
+  auto joints = channel->createPublishedValue<robot::JointSample>("joints");
   channel->startLogging();
 
   std::thread sensor_callback([&] {
@@ -32,25 +52,22 @@ int main()
     for(int sample = 0; sample < 1500; ++sample)
     {
       const double t = sample * 0.001;
-      // An independent scalar: set() is an atomic store, safe without a guard.
+      // An independent scalar: set() is an atomic store.
       motor_temperature->set(25 + std::sin(t));
-      // Compute first, so that the transaction only copies and snapshots wait less.
-      std::array<double, 2> new_positions{}, new_velocities{}, new_efforts{};
-      for(size_t joint = 0; joint < new_positions.size(); ++joint)
+      robot::JointSample state;
+      for(size_t joint = 0; joint < state.positions.size(); ++joint)
       {
         const double phase = 4 * t + 0.5 * static_cast<double>(joint);
-        new_positions[joint] = std::sin(phase);
-        new_velocities[joint] = 4 * std::cos(phase);
-        new_efforts[joint] = 0.2 * std::sin(phase);
+        state.positions[joint] = std::sin(phase);
+        state.velocities[joint] = 4 * std::cos(phase);
+        state.efforts[joint] = 0.2 * std::sin(phase);
       }
-      {
-        // Raw registered values written by another thread MUST use scopedWrite().
-        // One transaction makes position, velocity and effort match one sample.
-        auto tx = channel->scopedWrite();
-        positions = new_positions;
-        velocities = new_velocities;
-        efforts = new_efforts;
-      }  // Release before sleeping; never block while holding the transaction.
+      // One copy and one atomic exchange: no lock, also when this thread is preempted
+      // in the middle of it. Only this thread writes `joints`.
+      joints->set(state);
+      // A raw registerValue() variable written by another thread needs scopedWrite()
+      // instead, which holds the channel's write mutex: a snapshot that meets it
+      // returns `blocked`.
       next_sample += std::chrono::milliseconds(1);
       std::this_thread::sleep_until(next_sample);
     }
@@ -60,10 +77,10 @@ int main()
   auto next_cycle = std::chrono::steady_clock::now();
   for(int cycle = 0; cycle < 1500; ++cycle)
   {
-    // This thread reads the raw values only through the snapshot API.
-    if(!DataTamer2::accepted(channel->tryTakeSnapshot()))
+    // Never `blocked` here: no thread of this program holds the write mutex.
+    if(!DataTamer2::accepted(channel->takeSnapshot()))
     {
-      ++missed;  // A concurrent transaction can yield blocked; do not retry.
+      ++missed;  // The sink fell behind (pool_exhausted); do not retry.
     }
     next_cycle += std::chrono::milliseconds(1);
     std::this_thread::sleep_until(next_cycle);
@@ -72,6 +89,6 @@ int main()
   mcap->stop();
   std::cout << "snapshot failures=" << missed << " sink errors=" << mcap->errors()
             << '\n';
-  // LoggedValue destruction unregisters here, on the normal thread after the loop.
+  // The LoggedValue and the PublishedValue unregister here, on the normal thread.
   return mcap->errors() == 0 ? 0 : 1;
 }

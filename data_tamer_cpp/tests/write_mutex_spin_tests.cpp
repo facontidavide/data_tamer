@@ -12,7 +12,7 @@
 using namespace DataTamer2;
 using namespace std::chrono_literals;
 
-// tryTakeSnapshot() calls the try paths, and must not throw.
+// takeSnapshot() calls the try paths, and must not throw.
 static_assert(noexcept(std::declval<WriteMutex&>().try_lock()));
 static_assert(noexcept(std::declval<WriteMutex&>().unlock()));
 static_assert(noexcept(std::declval<WriteMutex&>().tryLockWithSpin()));

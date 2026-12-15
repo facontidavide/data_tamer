@@ -664,7 +664,7 @@ TEST(MCAPRingSink, RequestFromAnotherThread)
     for(int64_t ts = 0; ts < 3000; ++ts)
     {
       source.value = ts;
-      while(source.channel->tryTakeSnapshot(nanoseconds(ts)) != SnapshotResult::ok)
+      while(source.channel->takeSnapshot(nanoseconds(ts)) != SnapshotResult::ok)
       {
         std::this_thread::yield();
       }
@@ -896,7 +896,7 @@ struct RaceFixture
       {
         source.value = ts;
         while(!done &&
-              source.channel->tryTakeSnapshot(nanoseconds(ts)) != SnapshotResult::ok)
+              source.channel->takeSnapshot(nanoseconds(ts)) != SnapshotResult::ok)
         {
           std::this_thread::yield();
         }

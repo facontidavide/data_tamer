@@ -140,8 +140,6 @@ SnapshotResult cycle(const Loop& loop) noexcept [[clang::nonblocking]]
   loop.published->setEnabled(true);
   (void)loop.published->isEnabled();
   (void)loop.channel->writeLockContended();
-  (void)loop.channel->writeLockWaitMaxNs();
-  (void)loop.channel->payloadReallocations();
   (void)loop.channel->droppedOversize();
   (void)loop.channel->serializeFailures();
   (void)loop.channel->snapshotAttempts();
@@ -157,7 +155,7 @@ SnapshotResult cycle(const Loop& loop) noexcept [[clang::nonblocking]]
   {
     (void)loop.ring->requestDump();
   }
-  const auto result = loop.channel->tryTakeSnapshot();
+  const auto result = loop.channel->takeSnapshot();
   (void)accepted(result);
   return result;
 }
@@ -295,12 +293,6 @@ TEST(RealtimeSanitizer, NotifyingAWaitingControlOperationIsAllowed)
 
 namespace
 {
-SnapshotResult blockingSnapshot(LogChannel& channel) noexcept [[clang::nonblocking]]
-{
-  // Not real-time safe (the compile-time check, -Wfunction-effects, rejects it).
-  return channel.takeSnapshot();
-}
-
 void setVector(LoggedValue<std::vector<double>>& value) noexcept [[clang::nonblocking]]
 {
   value.set({});  // locks the write mutex
@@ -339,20 +331,8 @@ TEST(RealtimeSanitizerDeathTest, AnAllocationAfterAnAllowedCallIsReported)
   EXPECT_DEATH(DataTamerTest::runWithWatchdog(limit, body), "unsafe function `malloc`");
 }
 
-TEST(RealtimeSanitizerDeathTest, TakeSnapshotIsReported)
-{
-  DataTamerTest::useThreadsafeDeathTests();
-  EXPECT_DEATH(
-      {
-        Loop loop;
-        loop.start();
-        (void)blockingSnapshot(*loop.channel);
-      },
-      "blocking function `DataTamer2::LogChannel::takeSnapshot`");
-}
-
 // Before startLogging() it is not real-time: the first call starts logging.
-TEST(RealtimeSanitizerDeathTest, TryTakeSnapshotBeforeStartLoggingIsReported)
+TEST(RealtimeSanitizerDeathTest, TakeSnapshotBeforeStartLoggingIsReported)
 {
   DataTamerTest::useThreadsafeDeathTests();
   EXPECT_DEATH(
@@ -361,7 +341,7 @@ TEST(RealtimeSanitizerDeathTest, TryTakeSnapshotBeforeStartLoggingIsReported)
         loop.channel->addDataSink(DataTamerTest::manual<DummySink>());
         (void)cycle(loop);
       },
-      "blocking function `DataTamer2::LogChannel::tryTakeSnapshot`");
+      "blocking function `DataTamer2::LogChannel::takeSnapshot`");
 }
 
 TEST(RealtimeSanitizerDeathTest, NonScalarLoggedValueSetIsReported)

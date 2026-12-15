@@ -46,7 +46,7 @@ dataTamerFirstTransactionAccess(void (*count)(bool))
   std::thread snapshot([&] {
     waitFor(step, 2);
     count(true);
-    result = channel->tryTakeSnapshot();
+    result = channel->takeSnapshot();
     count(false);
     step = 3;
   });
