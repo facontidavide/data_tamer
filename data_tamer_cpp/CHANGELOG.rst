@@ -35,7 +35,10 @@ Unreleased
   without a rebuild.
 * Taking a snapshot finds a free slot in constant time, and no longer reads every slot
   when there is none. ``details/snapshot_pool.hpp``, which no public header includes, is
-  no longer installed.
+  no longer installed, and the layout of ``SnapshotPool`` and ``PoolSlot`` changed. A
+  binary built against 2.0 or 2.1 that included that header and made a ``SnapshotPool``
+  of its own crashes with this library: rebuild it without the header. Binaries that do
+  not include it are not affected.
 
 2.1.0 (2026-11-13)
 ------------------
